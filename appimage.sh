@@ -63,7 +63,7 @@ rm -rdf Gqrx-*.AppImage 2>/dev/null
 # download & set all needed tools
 wget -c -nv "https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage"
 wget -c -nv "https://github.com/linuxdeploy/linuxdeploy-plugin-qt/releases/download/continuous/linuxdeploy-plugin-qt-x86_64.AppImage"
-wget -c -nv "https://github.com/AppImage/AppImageKit/releases/download/continuous/appimagetool-x86_64.AppImage"
+wget -nv -O appimagetool-1.9.1-x86_64.AppImage "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage" || exit 1
 chmod a+x *.AppImage
 
 # build library arguments so soapy module dependencies are included
@@ -117,11 +117,8 @@ if [ "${PREFIX:0:4}" != "/usr" ] ; then
     sed -i "\|$PREFIX|d" ./AppDir/etc/fonts/fonts.conf
 fi
 
-# finally make the AppImage
-./appimagetool-x86_64.AppImage AppDir/
-
-# check build success
-if [ $RESULT -ne 0 ] ; then
+# package the AppDir with a static runtime that doesn't require libfuse.so.2
+if [ "$RESULT" -ne 0 ] || ! ./appimagetool-1.9.1-x86_64.AppImage AppDir/ ; then
     # warning something gone wrong
     echo ""
     echo "ERROR: Aborting as something gone wrong, please check the logs"
