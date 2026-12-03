@@ -20,8 +20,10 @@
  * the Free Software Foundation, Inc., 51 Franklin Street,
  * Boston, MA 02110-1301, USA.
  */
+#include <algorithm>
 #include <cmath>
 #include <iomanip>
+#include <set>
 #include <iostream>
 #include <sstream>
 #include <QDebug>
@@ -49,6 +51,22 @@
 #define DEFAULT_AUDIO_GAIN -6.0
 #define WAV_FILE_GAIN 0.5
 #define TARGET_QUAD_RATE 1e6
+
+namespace
+{
+
+bool close_enough(double actual, double expected, double absolute_floor)
+{
+    if (!std::isfinite(actual) || !std::isfinite(expected))
+        return false;
+
+    const double tolerance =
+        std::max(absolute_floor, std::abs(expected) * 1.0e-9);
+    return std::abs(actual - expected) <= tolerance;
+}
+
+} // namespace
+
 
 /**
  * @brief Public constructor.
@@ -83,8 +101,8 @@ receiver::receiver(const std::string input_device,
     }
     else
     {
-        input_devstr = input_device;
         src = osmosdr::source::make(input_device);
+        input_devstr = input_device;
     }
 
     // input decimator
@@ -175,6 +193,332 @@ void receiver::stop()
     }
 }
 
+
+bool receiver::snapshot_input_source(input_source_state &state,
+                                     std::string &error) const
+{
+    error.clear();
+    input_source_state snapshot;
+
+    try
+    {
+        if (!src)
+        {
+            error = "RX source is not available";
+            return false;
+        }
+        if (input_devstr.empty())
+        {
+            error = "RX source has no verified live device descriptor";
+            return false;
+        }
+
+        // GNU Radio wavfile_sink closes its file when the top block stops and
+        // GNU Radio 3.8 has no portable append/reopen API. A TX handoff would
+        // therefore silently terminate an active RX WAV recording. Reject in
+        // side-effect-free preflight so the recording and RX graph stay live.
+        if (d_recording_wav)
+        {
+            error = "TX handoff is disabled while RX WAV recording is active";
+            return false;
+        }
+
+        if (d_decim == 0U)
+        {
+            error = "RX decimation is zero";
+            return false;
+        }
+
+        snapshot.descriptor = input_devstr;
+        snapshot.sample_rate = src->get_sample_rate();
+        snapshot.center_frequency = src->get_center_freq();
+        snapshot.frequency_correction = src->get_freq_corr();
+        snapshot.automatic_gain = src->get_gain_mode();
+        snapshot.antenna = src->get_antenna();
+        snapshot.analog_bandwidth = src->get_bandwidth();
+        snapshot.iq_balance = d_iq_balance;
+        snapshot.was_running = d_running;
+        snapshot.decimation = d_decim;
+        snapshot.recording_iq = d_recording_iq;
+
+        if (!(snapshot.sample_rate > 0.0) ||
+            !std::isfinite(snapshot.center_frequency) ||
+            !std::isfinite(snapshot.frequency_correction) ||
+            !(snapshot.analog_bandwidth >= 0.0) ||
+            !std::isfinite(snapshot.analog_bandwidth))
+        {
+            error = "RX source returned invalid hardware state";
+            return false;
+        }
+
+        if (!close_enough(snapshot.sample_rate, d_input_rate, 1.0))
+        {
+            error = "RX hardware sample rate disagrees with the active DSP rate";
+            return false;
+        }
+
+        if (!snapshot.automatic_gain)
+        {
+            const std::vector<std::string> names = src->get_gain_names();
+            snapshot.gains.reserve(names.size());
+            for (const std::string &name : names)
+            {
+                const double value = src->get_gain(name);
+                if (!std::isfinite(value))
+                {
+                    error = "RX source returned a non-finite gain value";
+                    return false;
+                }
+                snapshot.gains.emplace_back(name, value);
+            }
+        }
+    }
+    catch (const std::exception &exception)
+    {
+        error = std::string("RX source snapshot failed: ") + exception.what();
+        return false;
+    }
+    catch (...)
+    {
+        error = "RX source snapshot failed with a non-standard exception";
+        return false;
+    }
+
+    state = snapshot;
+    return true;
+}
+
+bool receiver::release_input_source(const input_source_state &state,
+                                    std::string &error)
+{
+    error.clear();
+
+    if (!src)
+    {
+        error = "RX source is already released";
+        return false;
+    }
+    if (d_running)
+    {
+        error = "RX graph must be stopped before source release";
+        return false;
+    }
+    if (state.descriptor.empty() || input_devstr != state.descriptor)
+    {
+        error = "RX source descriptor changed after preflight";
+        return false;
+    }
+    if (d_decim != state.decimation || d_recording_iq != state.recording_iq)
+    {
+        error = "RX source topology changed after preflight";
+        return false;
+    }
+
+    try
+    {
+        disconnect_input_chain();
+        input_devstr.clear();
+
+#if GNURADIO_VERSION < 0x030802
+        src = osmosdr::source::make(
+            "file=" + escape_filename(get_zero_file()) +
+            ",freq=428e6,rate=96000,repeat=true,throttle=true");
+        tb->connect(src, 0, iq_swap, 0);
+        tb->start();
+        tb->stop();
+        tb->wait();
+        tb->disconnect(src, 0, iq_swap, 0);
+        src.reset();
+#else
+        src.reset();
+#endif
+    }
+    catch (const std::exception &exception)
+    {
+        error = std::string("RX source release failed: ") + exception.what();
+        return false;
+    }
+    catch (...)
+    {
+        error = "RX source release failed with a non-standard exception";
+        return false;
+    }
+
+    return true;
+}
+
+receiver::source_acquire_result receiver::restore_input_source(
+    const input_source_state &state,
+    std::string &error)
+{
+    error.clear();
+
+    if (src || !input_devstr.empty())
+    {
+        error = "RX restore requested while a source is still owned";
+        return source_acquire_result::uncertain;
+    }
+    if (d_running)
+    {
+        error = "RX restore requested while the graph is running";
+        return source_acquire_result::uncertain;
+    }
+    if (state.descriptor.empty())
+    {
+        error = "RX restore state has no device descriptor";
+        return source_acquire_result::not_acquired;
+    }
+    if (d_decim != state.decimation || d_recording_iq != state.recording_iq)
+    {
+        error = "RX source topology changed while hardware was released";
+        return source_acquire_result::not_acquired;
+    }
+
+    osmosdr::source::sptr candidate;
+
+    try
+    {
+        candidate = osmosdr::source::make(state.descriptor);
+        if (!candidate)
+        {
+            error = "RX source factory returned no source";
+            return source_acquire_result::uncertain;
+        }
+
+        candidate->set_sample_rate(state.sample_rate);
+        const double actual_rate = candidate->get_sample_rate();
+        if (!close_enough(actual_rate, state.sample_rate, 1.0))
+        {
+            error = "RX sample-rate readback mismatch after restore";
+            return source_acquire_result::uncertain;
+        }
+
+        candidate->set_freq_corr(state.frequency_correction);
+        if (!close_enough(candidate->get_freq_corr(),
+                          state.frequency_correction, 1.0e-6))
+        {
+            error = "RX frequency-correction readback mismatch after restore";
+            return source_acquire_result::uncertain;
+        }
+
+        candidate->set_center_freq(state.center_frequency);
+        const double actual_frequency = candidate->get_center_freq();
+        if (!close_enough(actual_frequency, state.center_frequency, 1.0))
+        {
+            error = "RX center-frequency readback mismatch after restore";
+            return source_acquire_result::uncertain;
+        }
+
+        candidate->set_gain_mode(state.automatic_gain);
+        if (candidate->get_gain_mode() != state.automatic_gain)
+        {
+            error = "RX gain-mode readback mismatch after restore";
+            return source_acquire_result::uncertain;
+        }
+
+        if (!state.automatic_gain)
+        {
+            const std::vector<std::string> names = candidate->get_gain_names();
+            const std::set<std::string> available(names.begin(), names.end());
+
+            for (const auto &gain : state.gains)
+            {
+                if (available.count(gain.first) == 0U)
+                {
+                    error = "RX gain stage disappeared during restore: " +
+                            gain.first;
+                    return source_acquire_result::uncertain;
+                }
+
+                candidate->set_gain(gain.second, gain.first);
+                if (!close_enough(candidate->get_gain(gain.first),
+                                  gain.second, 1.0e-6))
+                {
+                    error = "RX gain readback mismatch after restore: " +
+                            gain.first;
+                    return source_acquire_result::uncertain;
+                }
+            }
+        }
+
+        if (!state.antenna.empty())
+        {
+            candidate->set_antenna(state.antenna);
+            if (candidate->get_antenna() != state.antenna)
+            {
+                error = "RX antenna readback mismatch after restore";
+                return source_acquire_result::uncertain;
+            }
+        }
+
+        candidate->set_bandwidth(state.analog_bandwidth);
+        if (!close_enough(candidate->get_bandwidth(),
+                          state.analog_bandwidth, 1.0))
+        {
+            error = "RX analog-bandwidth readback mismatch after restore";
+            return source_acquire_result::uncertain;
+        }
+
+        candidate->set_iq_balance_mode(state.iq_balance ? 2 : 0);
+
+        src = candidate;
+        // The RX graph is stopped and the source path is disconnected here.
+        // Update retained DSP blocks without introducing an unnecessary
+        // top-block lock that could itself become a failure mode.
+        apply_input_rate_to_dsp(actual_rate);
+        d_rf_freq = actual_frequency;
+
+        connect_input_chain();
+        input_devstr = state.descriptor;
+    }
+    catch (const std::exception &exception)
+    {
+        error = std::string("RX source restore failed: ") + exception.what();
+        return source_acquire_result::uncertain;
+    }
+    catch (...)
+    {
+        error = "RX source restore failed with a non-standard exception";
+        return source_acquire_result::uncertain;
+    }
+
+    return source_acquire_result::acquired;
+}
+
+void receiver::disconnect_input_chain()
+{
+    if (d_decim >= 2)
+    {
+        tb->disconnect(src, 0, input_decim, 0);
+        tb->disconnect(input_decim, 0, iq_swap, 0);
+        if (d_recording_iq)
+            tb->disconnect(input_decim, 0, iq_sink, 0);
+    }
+    else
+    {
+        tb->disconnect(src, 0, iq_swap, 0);
+        if (d_recording_iq)
+            tb->disconnect(src, 0, iq_sink, 0);
+    }
+}
+
+void receiver::connect_input_chain()
+{
+    if (d_decim >= 2)
+    {
+        tb->connect(src, 0, input_decim, 0);
+        tb->connect(input_decim, 0, iq_swap, 0);
+        if (d_recording_iq)
+            tb->connect(input_decim, 0, iq_sink, 0);
+    }
+    else
+    {
+        tb->connect(src, 0, iq_swap, 0);
+        if (d_recording_iq)
+            tb->connect(src, 0, iq_sink, 0);
+    }
+}
+
 /**
  * @brief Select new input device.
  * @param device
@@ -190,8 +534,6 @@ void receiver::set_input_device(const std::string device)
     if (device.empty())
         return;
 
-    input_devstr = device;
-
     // tb->lock() can hang occasionally
     if (d_running)
     {
@@ -199,15 +541,11 @@ void receiver::set_input_device(const std::string device)
         tb->wait();
     }
 
-    if (d_decim >= 2)
-    {
-        tb->disconnect(src, 0, input_decim, 0);
-        tb->disconnect(input_decim, 0, iq_swap, 0);
-    }
-    else
-    {
-        tb->disconnect(src, 0, iq_swap, 0);
-    }
+    disconnect_input_chain();
+
+    // From this point on there is no live source matching input_devstr.
+    // Commit a new descriptor only after the corresponding source opens.
+    input_devstr.clear();
 
 #if GNURADIO_VERSION < 0x030802
     //Work around GNU Radio bug #3184
@@ -235,15 +573,7 @@ void receiver::set_input_device(const std::string device)
     if(src->get_sample_rate() != 0)
         set_input_rate(src->get_sample_rate());
 
-    if (d_decim >= 2)
-    {
-        tb->connect(src, 0, input_decim, 0);
-        tb->connect(input_decim, 0, iq_swap, 0);
-    }
-    else
-    {
-        tb->connect(src, 0, iq_swap, 0);
-    }
+    connect_input_chain();
 
     if (d_running)
         tb->start();
@@ -252,6 +582,10 @@ void receiver::set_input_device(const std::string device)
     {
         throw std::runtime_error(error);
     }
+
+    // The descriptor represents a fully configured live RX source, not just
+    // a source factory that happened to return an object.
+    input_devstr = device;
 }
 
 
@@ -356,6 +690,15 @@ double receiver::set_input_rate(double rate)
         d_input_rate = rate;
     }
 
+    apply_input_rate_to_dsp(d_input_rate);
+    tb->unlock();
+
+    return d_input_rate;
+}
+
+void receiver::apply_input_rate_to_dsp(double rate)
+{
+    d_input_rate = rate;
     d_decim_rate = d_input_rate / (double)d_decim;
     d_ddc_decim = std::max(1, (int)(d_decim_rate / TARGET_QUAD_RATE));
     d_quad_rate = d_decim_rate / d_ddc_decim;
@@ -363,9 +706,6 @@ double receiver::set_input_rate(double rate)
     ddc->set_decim_and_samp_rate(d_ddc_decim, d_decim_rate);
     rx->set_quad_rate(d_quad_rate);
     iq_fft->set_quad_rate(d_decim_rate);
-    tb->unlock();
-
-    return d_input_rate;
 }
 
 /** Set input decimation */
@@ -380,15 +720,7 @@ unsigned int receiver::set_input_decim(unsigned int decim)
         tb->wait();
     }
 
-    if (d_decim >= 2)
-    {
-        tb->disconnect(src, 0, input_decim, 0);
-        tb->disconnect(input_decim, 0, iq_swap, 0);
-    }
-    else
-    {
-        tb->disconnect(src, 0, iq_swap, 0);
-    }
+    disconnect_input_chain();
 
     input_decim.reset();
     d_decim = decim;
@@ -421,15 +753,7 @@ unsigned int receiver::set_input_decim(unsigned int decim)
     rx->set_quad_rate(d_quad_rate);
     iq_fft->set_quad_rate(d_decim_rate);
 
-    if (d_decim >= 2)
-    {
-        tb->connect(src, 0, input_decim, 0);
-        tb->connect(input_decim, 0, iq_swap, 0);
-    }
-    else
-    {
-        tb->connect(src, 0, iq_swap, 0);
-    }
+    connect_input_chain();
 
 #ifdef CUSTOM_AIRSPY_KERNELS
     if (input_devstr.find("airspy") != std::string::npos)

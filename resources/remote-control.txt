@@ -23,6 +23,11 @@ Supported commands:
     Get audio gain [dB]
  L AF <gain>
     Set audio gain to <gain> [dB]
+ l MICGAIN
+    Get normalized microphone gain [0.0 ... 1.0].
+ L MICGAIN <gain>
+    Set normalized microphone gain [0.0 ... 1.0]. Rejected while TX is active,
+    switching, faulted, disabled, or unsupported.
  l <gain_name>_GAIN
     Get the value of the gain setting with the name <gain_name>
  L <gain_name>_GAIN <value>
@@ -53,6 +58,24 @@ Supported commands:
     Get audio mute status
  U MUTE <status>
     Set audio mute to <status>
+ t | \\get_ptt
+    Get PTT state. Returns 1 while transmit is active and 0 while receiving.
+ T <0|1> | \\set_ptt <0|1>
+    Release or request PTT. A successful reply is sent only after the
+    corresponding RX/TX ownership transition has completed.
+ u PTT
+    Get PTT state (same as t).
+ U PTT <0|1>
+    Release or request PTT (same as T).
+    Each remote connection owns only the TX epoch that it keyed. A different
+    client cannot dekey it. Disconnecting or stopping the remote-control server
+    automatically requests RX restoration for a remotely owned TX epoch.
+    TX must first be allowed for the current input profile in Configure I/O
+    Devices and then armed in the Transmit dock. Remote PTT uses the current
+    rigctl/RX mode: AM/AMS, LSB, USB and FM (NFM) are supported; other receive
+    modes are rejected rather than transmitting with a stale local TX mode.
+    PTT is also rejected for unsupported/ambiguous devices or while an
+    LNB/transverter LO is configured.
  q|Q
     Close connection
  AOS
@@ -85,3 +108,24 @@ Reply:
     Command successful
  RPRT 1
     Command failed
+
+
+Transmit safety notes:
+ - TX is disabled by default. The current input profile must explicitly allow TX
+   in Configure I/O Devices, and the Transmit dock has a separate session-only
+   arming switch that resets to off whenever a configuration is loaded.
+ - Supported initial device identities are fail-closed: single-channel UHD with
+   stable serial/address (preserving an explicit subdevice), HackRF with stable
+   serial suffix, and Soapy PlutoSDR with a backend-honored URI/hostname.
+ - The remote protocol does not advertise a generic TX frequency/power range in
+   \\dump_state because the usable TX range and RF power are device-dependent and
+   are not proven until the transmit sink is opened/configured.
+ - Software tests do not validate RF cleanliness, hardware T/R latency, stale
+   device buffers, or external filtering/amplification requirements.
+
+
+RFPOWER note:
+ Gqrx does not currently implement rigctl RFPOWER. The available gr-osmosdr
+ sink gain is a hardware gain control, not a calibrated RF output-power
+ percentage, so exposing it as Hamlib RFPOWER would be misleading. RFPOWER
+ queries/sets therefore return an unsupported error.

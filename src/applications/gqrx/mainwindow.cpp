@@ -43,6 +43,7 @@
 #include <QTextBrowser>
 #include <QTextCursor>
 #include <QTextStream>
+#include <QThread>
 #include <QtGlobal>
 #include <QTimer>
 #include <QVBoxLayout>
@@ -58,6 +59,7 @@
 /* DSP */
 #include "receiver.h"
 #include "remote_control_settings.h"
+#include "tx_device_descriptor.h"
 
 #include "qtgui/bookmarkstaglist.h"
 #include "qtgui/bandplan.h"
@@ -117,6 +119,21 @@ MainWindow::MainWindow(const QString& cfgfile, bool edit_conf, QWidget *parent) 
     // remote controller
     remote = new RemoteControl();
 
+    d_tx_thread = nullptr;
+    d_tx_worker = nullptr;
+    d_tx_busy = false;
+    d_tx_suspended = false;
+    d_tx_fault = false;
+    d_tx_gui_release_pending = false;
+    d_tx_dec_timer_active = false;
+    d_tx_meter_timer_active = false;
+    d_tx_iq_fft_timer_active = false;
+    d_tx_audio_fft_timer_active = false;
+    d_tx_rds_timer_active = false;
+    d_tx_remote_request_id = 0U;
+    d_tx_remote_owner = 0U;
+    d_tx_disconnected_owner = 0U;
+
     /* meter timer */
     meter_timer = new QTimer(this);
     connect(meter_timer, SIGNAL(timeout()), this, SLOT(meterTimeout()));
@@ -150,6 +167,7 @@ MainWindow::MainWindow(const QString& cfgfile, bool edit_conf, QWidget *parent) 
     uiDockAudio = new DockAudio();
     uiDockInputCtl = new DockInputCtl();
     uiDockFft = new DockFft();
+    uiDockTx = new DockTxCtl();
     BandPlan::Get().setConfigDir(m_cfg_dir);
     Bookmarks::Get().setConfigDir(m_cfg_dir);
     BandPlan::Get().load();
@@ -161,6 +179,7 @@ MainWindow::MainWindow(const QString& cfgfile, bool edit_conf, QWidget *parent) 
     uiDockFft->toggleViewAction()->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_F));
     uiDockAudio->toggleViewAction()->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_A));
     uiDockBookmarks->toggleViewAction()->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_B));
+    uiDockTx->toggleViewAction()->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_T));
     ui->mainToolBar->toggleViewAction()->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_T));
 
     /* frequency setting shortcut */
@@ -177,6 +196,16 @@ MainWindow::MainWindow(const QString& cfgfile, bool edit_conf, QWidget *parent) 
     auto *clear_waterfall_shortcut = new QShortcut(Qt::Key_Delete, this);
     QObject::connect(clear_waterfall_shortcut, SIGNAL(activated()), ui->plotter, SLOT(clearWaterfall()));
 
+    // Hardware keying is handled asynchronously; Ctrl+Space toggles the same
+    // owner-aware PTT control as the dock button.
+    auto *ptt_shortcut =
+        new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_Space), this);
+    // PTT is a deliberate toggle; keyboard auto-repeat must not oscillate
+    // hardware ownership while a key is held down.
+    ptt_shortcut->setAutoRepeat(false);
+    QObject::connect(ptt_shortcut, &QShortcut::activated,
+                     uiDockTx, &DockTxCtl::togglePtt);
+
     setCorner(Qt::TopLeftCorner, Qt::LeftDockWidgetArea);
     setCorner(Qt::TopRightCorner, Qt::RightDockWidgetArea);
     setCorner(Qt::BottomLeftCorner, Qt::BottomDockWidgetArea);
@@ -190,8 +219,10 @@ MainWindow::MainWindow(const QString& cfgfile, bool edit_conf, QWidget *parent) 
     addDockWidget(Qt::RightDockWidgetArea, uiDockInputCtl);
     addDockWidget(Qt::RightDockWidgetArea, uiDockRxOpt);
     addDockWidget(Qt::RightDockWidgetArea, uiDockFft);
+    addDockWidget(Qt::RightDockWidgetArea, uiDockTx);
     tabifyDockWidget(uiDockInputCtl, uiDockRxOpt);
     tabifyDockWidget(uiDockRxOpt, uiDockFft);
+    tabifyDockWidget(uiDockFft, uiDockTx);
     uiDockRxOpt->raise();
 
     addDockWidget(Qt::RightDockWidgetArea, uiDockAudio);
@@ -204,6 +235,7 @@ MainWindow::MainWindow(const QString& cfgfile, bool edit_conf, QWidget *parent) 
     /* hide docks that we don't want to show initially */
     uiDockBookmarks->hide();
     uiDockRDS->hide();
+    uiDockTx->hide();
 
     /* Add dock widget actions to View menu. By doing it this way all signal/slot
        connections will be established automagially.
@@ -214,10 +246,36 @@ MainWindow::MainWindow(const QString& cfgfile, bool edit_conf, QWidget *parent) 
     ui->menu_View->addAction(uiDockAudio->toggleViewAction());
     ui->menu_View->addAction(uiDockFft->toggleViewAction());
     ui->menu_View->addAction(uiDockBookmarks->toggleViewAction());
+    ui->menu_View->addAction(uiDockTx->toggleViewAction());
     ui->menu_View->addSeparator();
     ui->menu_View->addAction(ui->mainToolBar->toggleViewAction());
     ui->menu_View->addSeparator();
     ui->menu_View->addAction(ui->actionFullScreen);
+
+    /* TX worker owns blocking RX/TX transitions. */
+    d_tx_thread = new QThread(this);
+    d_tx_worker = new tx_worker(rx);
+    d_tx_worker->moveToThread(d_tx_thread);
+    connect(d_tx_thread, &QThread::finished,
+            d_tx_worker, &QObject::deleteLater);
+    connect(d_tx_worker, &tx_worker::transitionFinished,
+            this, &MainWindow::onTxTransitionFinished,
+            Qt::QueuedConnection);
+    connect(uiDockTx, &DockTxCtl::pttRequested,
+            this, &MainWindow::requestTxPtt);
+    connect(uiDockTx, &DockTxCtl::enabledChanged,
+            this, [this](bool) { updateTxCapability(); });
+    connect(uiDockTx, &DockTxCtl::micGainChanged,
+            this, [this](double value) {
+                remote->setTxMicGain(value);
+            });
+    connect(remote, &RemoteControl::txMicGainChanged,
+            uiDockTx, &DockTxCtl::setMicGain);
+    connect(remote, &RemoteControl::pttRequested,
+            this, &MainWindow::requestRemoteTxPtt);
+    connect(remote, &RemoteControl::pttOwnerDisconnected,
+            this, &MainWindow::onRemotePttOwnerDisconnected);
+    d_tx_thread->start();
 
     /* connect signals and slots */
     connect(ui->freqCtrl, SIGNAL(newFrequency(qint64)), this, SLOT(setNewFrequency(qint64)));
@@ -401,6 +459,26 @@ MainWindow::MainWindow(const QString& cfgfile, bool edit_conf, QWidget *parent) 
 
 MainWindow::~MainWindow()
 {
+    // Destruction must not re-enter TX slots from queued worker completions or
+    // remote socket disconnects after ownership objects begin disappearing.
+    if (remote)
+        disconnect(remote, nullptr, this, nullptr);
+    if (d_tx_worker)
+        disconnect(d_tx_worker, nullptr, this, nullptr);
+
+    // Restore/dekey hardware before the receiver and TX dependencies are
+    // destroyed. Shutdown may wait on the audio backend, but this is outside
+    // the PTT RF-off path.
+    if (d_tx_thread && d_tx_thread->isRunning() && d_tx_worker)
+    {
+        QMetaObject::invokeMethod(
+            d_tx_worker, "requestShutdown", Qt::BlockingQueuedConnection);
+        d_tx_thread->quit();
+        d_tx_thread->wait();
+        d_tx_worker = nullptr;
+        d_tx_suspended = false;
+    }
+
     on_actionDSP_triggered(false);
 
     /* stop and delete timers */
@@ -448,6 +526,7 @@ MainWindow::~MainWindow()
     delete uiDockFft;
     delete uiDockInputCtl;
     delete uiDockRDS;
+    delete uiDockTx;
     delete rx;
     delete remote;
     delete qsvg_dummy;
@@ -471,6 +550,11 @@ MainWindow::~MainWindow()
 bool MainWindow::loadConfig(const QString& cfgfile, bool check_crash,
                             bool restore_mainwindow)
 {
+    if (d_tx_suspended)
+    {
+        qWarning() << "Refusing configuration load while TX owns receiver hardware";
+        return false;
+    }
     double      actual_rate;
     qint64      int64_val;
     int         int_val;
@@ -667,6 +751,7 @@ bool MainWindow::loadConfig(const QString& cfgfile, bool check_crash,
     uiDockRxOpt->readSettings(m_settings);
     uiDockFft->readSettings(m_settings);
     uiDockAudio->readSettings(m_settings);
+    uiDockTx->readSettings(m_settings);
     dxc_options->readSettings(m_settings);
 
     {
@@ -716,6 +801,8 @@ bool MainWindow::loadConfig(const QString& cfgfile, bool check_crash,
        remote->start_server();
        ui->actionRemoteControl->setChecked(true);
     }
+
+    updateTxCapability();
 
     emit m_recent_config->configLoaded(m_settings->fileName());
 
@@ -793,6 +880,7 @@ void MainWindow::storeSession()
         uiDockRxOpt->saveSettings(m_settings);
         uiDockFft->saveSettings(m_settings);
         uiDockAudio->saveSettings(m_settings);
+        uiDockTx->saveSettings(m_settings);
 
         remote->saveSettings(m_settings);
         iq_tool->saveSettings(m_settings);
@@ -905,6 +993,9 @@ void MainWindow::updateGainStages(bool read_from_device)
  */
 void MainWindow::setNewFrequency(qint64 rx_freq)
 {
+    if (d_tx_suspended)
+        return;
+
     auto hw_freq = (double)(rx_freq - d_lnb_lo) - rx->get_filter_offset();
     auto center_freq = rx_freq - (qint64)rx->get_filter_offset();
 
@@ -988,6 +1079,521 @@ void MainWindow::on_clearMarkerButtonB_clicked()
     setMarkerB(MARKER_OFF);
 }
 
+void MainWindow::updateTxCapability()
+{
+    if (d_tx_suspended || !uiDockTx)
+        return;
+
+    std::string normalized;
+    std::string reason;
+    tx_device_identity::backend backend =
+        tx_device_identity::backend::unsupported;
+
+    const bool identity_supported = tx_device_descriptor::normalize_for_tx(
+        rx->get_input_device(), normalized, backend, reason);
+    const bool tx_configured =
+        m_settings && m_settings->value("input/tx_enabled", false).toBool();
+
+    // Hide every TX entry point unless this input profile explicitly opted in
+    // and its live descriptor has a supported stable TX identity. This is a
+    // configuration gate, separate from the dock's moment-to-moment arm switch.
+    const bool show_tx_ui = tx_configured && identity_supported;
+    uiDockTx->toggleViewAction()->setVisible(show_tx_ui);
+    if (!show_tx_ui)
+        uiDockTx->hide();
+
+    bool supported = identity_supported && tx_configured;
+    if (!tx_configured)
+    {
+        supported = false;
+        reason = "TX is disabled in the I/O device configuration";
+    }
+
+    if (supported && d_lnb_lo != 0)
+    {
+        supported = false;
+        reason = "TX is disabled while an RX LNB/transverter LO is configured";
+    }
+
+    if (supported && dec_afsk1200 != nullptr)
+    {
+        supported = false;
+        reason = "TX is disabled while the AFSK1200 decoder owns the RX sniffer";
+    }
+
+    if (supported && d_tx_fault)
+    {
+        supported = false;
+        reason = "TX/RX ownership is faulted; restart Gqrx before transmitting";
+    }
+
+    uiDockTx->setCapability(
+        supported,
+        supported ? tr("Supported TX device")
+                  : QString::fromStdString(reason));
+    remote->setTxMicGain(uiDockTx->micGain());
+    remote->setTxAvailable(supported && uiDockTx->txEnabled());
+    remote->setTxFault(d_tx_fault);
+}
+
+void MainWindow::suspendReceiverForTx()
+{
+    if (d_tx_suspended)
+        return;
+
+    d_tx_dec_timer_active = dec_timer->isActive();
+    d_tx_meter_timer_active = meter_timer->isActive();
+    d_tx_iq_fft_timer_active = iq_fft_timer->isActive();
+    d_tx_audio_fft_timer_active = audio_fft_timer->isActive();
+    d_tx_rds_timer_active = rds_timer->isActive();
+
+    dec_timer->stop();
+    meter_timer->stop();
+    iq_fft_timer->stop();
+    audio_fft_timer->stop();
+    rds_timer->stop();
+
+    ui->centralWidget->setEnabled(false);
+    ui->mainToolBar->setEnabled(false);
+    uiDockInputCtl->setEnabled(false);
+    uiDockRxOpt->setEnabled(false);
+    uiDockAudio->setEnabled(false);
+    uiDockFft->setEnabled(false);
+    uiDockBookmarks->setEnabled(false);
+    uiDockRDS->QDockWidget::setEnabled(false);
+    iq_tool->setEnabled(false);
+    remote->setTxSuspended(true);
+
+    d_tx_suspended = true;
+}
+
+void MainWindow::resumeReceiverAfterTx()
+{
+    if (!d_tx_suspended || d_tx_fault)
+        return;
+
+    ui->centralWidget->setEnabled(true);
+    ui->mainToolBar->setEnabled(true);
+    uiDockInputCtl->setEnabled(true);
+    uiDockRxOpt->setEnabled(true);
+    uiDockAudio->setEnabled(true);
+    uiDockFft->setEnabled(true);
+    uiDockBookmarks->setEnabled(true);
+    uiDockRDS->QDockWidget::setEnabled(true);
+    iq_tool->setEnabled(true);
+
+    if (d_tx_dec_timer_active)
+        dec_timer->start();
+    if (d_tx_meter_timer_active)
+        meter_timer->start();
+    if (d_tx_iq_fft_timer_active)
+        iq_fft_timer->start();
+    if (d_tx_audio_fft_timer_active)
+        audio_fft_timer->start();
+    if (d_tx_rds_timer_active)
+        rds_timer->start();
+
+    remote->setTxSuspended(false);
+    d_tx_suspended = false;
+}
+
+void MainWindow::requestTxPtt(bool keyed)
+{
+    static const quint64 gui_owner = 1U;
+
+    if (!d_tx_worker || d_tx_fault)
+    {
+        d_tx_gui_release_pending = false;
+        uiDockTx->setActive(false);
+        return;
+    }
+
+    if (d_tx_busy)
+    {
+        // Preserve only a local dekey that races an in-flight local key.
+        // A remote-owned transition or any attempted re-key stays rejected.
+        if (!keyed && d_tx_suspended && d_tx_remote_owner == 0U)
+        {
+            d_tx_gui_release_pending = true;
+            uiDockTx->setStatus(tr("PTT release queued"));
+        }
+        return;
+    }
+
+    if (keyed)
+    {
+        d_tx_gui_release_pending = false;
+        std::string normalized;
+        std::string reason;
+        tx_device_identity::backend backend =
+            tx_device_identity::backend::unsupported;
+
+        if (!uiDockTx->txEnabled() ||
+            !tx_device_descriptor::normalize_for_tx(
+                rx->get_input_device(), normalized, backend, reason))
+        {
+            uiDockTx->setActive(false);
+            uiDockTx->setStatus(
+                reason.empty()
+                    ? tr("TX is disabled")
+                    : QString::fromStdString(reason));
+            return;
+        }
+
+        if (d_lnb_lo != 0)
+        {
+            uiDockTx->setActive(false);
+            uiDockTx->setStatus(
+                tr("TX is disabled while an RX LNB/transverter LO is configured"));
+            return;
+        }
+
+        if (dec_afsk1200 != nullptr)
+        {
+            uiDockTx->setActive(false);
+            uiDockTx->setStatus(
+                tr("TX is disabled while the AFSK1200 decoder is active"));
+            return;
+        }
+
+        const double tx_frequency =
+            static_cast<double>(d_hw_freq) + rx->get_filter_offset();
+        const double sample_rate = rx->get_input_rate();
+
+        suspendReceiverForTx();
+        d_tx_busy = true;
+        uiDockTx->setBusy(true);
+        remote->setTxState(false, true, 0U);
+
+        const bool invoked = QMetaObject::invokeMethod(
+            d_tx_worker,
+            "requestKey",
+            Qt::QueuedConnection,
+            Q_ARG(quint64, gui_owner),
+            Q_ARG(int, uiDockTx->mode()),
+            Q_ARG(double, tx_frequency),
+            Q_ARG(double, sample_rate),
+            Q_ARG(double, uiDockTx->micGain()),
+            Q_ARG(double, uiDockTx->txGain()),
+            Q_ARG(QString, uiDockTx->audioDevice()));
+
+        if (!invoked)
+        {
+            d_tx_busy = false;
+            d_tx_gui_release_pending = false;
+            uiDockTx->setBusy(false);
+            uiDockTx->setActive(false);
+            resumeReceiverAfterTx();
+            uiDockTx->setStatus(tr("Failed to queue TX transition"));
+        }
+        return;
+    }
+
+    if (!d_tx_suspended)
+    {
+        uiDockTx->setActive(false);
+        return;
+    }
+
+    d_tx_gui_release_pending = false;
+    d_tx_busy = true;
+    uiDockTx->setBusy(true);
+    remote->setTxState(true, true, 0U);
+    const bool invoked = QMetaObject::invokeMethod(
+        d_tx_worker,
+        "requestUnkey",
+        Qt::QueuedConnection,
+        Q_ARG(quint64, gui_owner));
+
+    if (!invoked)
+    {
+        d_tx_busy = false;
+        uiDockTx->setBusy(false);
+        d_tx_fault = true;
+        remote->setTxFault(true);
+        uiDockTx->setCapability(
+            false, tr("Failed to queue RX restoration; restart Gqrx"));
+    }
+}
+
+void MainWindow::requestRemoteTxPtt(bool keyed,
+                                        quint64 request_id,
+                                        quint64 owner_id)
+{
+    if (!d_tx_worker || d_tx_busy || d_tx_fault ||
+        request_id == 0U || owner_id == 0U)
+    {
+        remote->completePtt(
+            request_id, false, d_tx_suspended, tr("TX runtime unavailable"));
+        return;
+    }
+
+    if (keyed)
+    {
+        std::string normalized;
+        std::string reason;
+        tx_device_identity::backend backend =
+            tx_device_identity::backend::unsupported;
+
+        if (!uiDockTx->txEnabled() ||
+            !tx_device_descriptor::normalize_for_tx(
+                rx->get_input_device(), normalized, backend, reason) ||
+            d_lnb_lo != 0 || dec_afsk1200 != nullptr)
+        {
+            const QString message = d_lnb_lo != 0
+                ? tr("TX is disabled while an RX LNB/transverter LO is configured")
+                : dec_afsk1200 != nullptr
+                    ? tr("TX is disabled while the AFSK1200 decoder is active")
+                    : reason.empty()
+                        ? tr("TX is disabled")
+                        : QString::fromStdString(reason);
+            remote->completePtt(request_id, false, false, message);
+            return;
+        }
+
+        // Rigctl has one active mode, so remote PTT must use the current
+        // rigctl/RX mode rather than an unrelated local TX-dock selection.
+        // Fail closed for receive modes without a corresponding TX modulator.
+        const int remote_tx_mode =
+            DockTxCtl::txModeForRxDemod(uiDockRxOpt->currentDemod());
+        if (remote_tx_mode < 0)
+        {
+            remote->completePtt(
+                request_id,
+                false,
+                false,
+                tr("Current receive mode is not supported for TX"));
+            return;
+        }
+
+        const double tx_frequency =
+            static_cast<double>(d_hw_freq) + rx->get_filter_offset();
+        const double sample_rate = rx->get_input_rate();
+
+        d_tx_remote_request_id = request_id;
+        d_tx_remote_owner = owner_id;
+        suspendReceiverForTx();
+        d_tx_busy = true;
+        uiDockTx->setBusy(true);
+        remote->setTxState(false, true, owner_id);
+
+        if (!QMetaObject::invokeMethod(
+                d_tx_worker,
+                "requestKey",
+                Qt::QueuedConnection,
+                Q_ARG(quint64, owner_id),
+                Q_ARG(int, remote_tx_mode),
+                Q_ARG(double, tx_frequency),
+                Q_ARG(double, sample_rate),
+                Q_ARG(double, uiDockTx->micGain()),
+                Q_ARG(double, uiDockTx->txGain()),
+                Q_ARG(QString, uiDockTx->audioDevice())))
+        {
+            d_tx_busy = false;
+            d_tx_remote_request_id = 0U;
+            d_tx_remote_owner = 0U;
+            remote->setTxState(false, false, 0U);
+            remote->completePtt(
+                request_id, false, false, tr("Failed to queue TX transition"));
+            uiDockTx->setBusy(false);
+            resumeReceiverAfterTx();
+            updateTxCapability();
+        }
+        return;
+    }
+
+    if (!d_tx_suspended || d_tx_remote_owner != owner_id)
+    {
+        remote->completePtt(
+            request_id, false, d_tx_suspended, tr("Remote client does not own PTT"));
+        return;
+    }
+
+    d_tx_remote_request_id = request_id;
+    d_tx_busy = true;
+    uiDockTx->setBusy(true);
+    remote->setTxState(true, true, owner_id);
+
+    if (!QMetaObject::invokeMethod(
+            d_tx_worker,
+            "requestUnkey",
+            Qt::QueuedConnection,
+            Q_ARG(quint64, owner_id)))
+    {
+        d_tx_busy = false;
+        d_tx_remote_request_id = 0U;
+        d_tx_fault = true;
+        uiDockTx->setBusy(false);
+        remote->completePtt(
+            request_id, false, true, tr("Failed to queue RX restoration"));
+        remote->setTxFault(true);
+        uiDockTx->setCapability(
+            false, tr("Failed to queue RX restoration; restart Gqrx"));
+    }
+}
+
+void MainWindow::onRemotePttOwnerDisconnected(quint64 owner_id)
+{
+    if (owner_id == 0U || owner_id != d_tx_remote_owner)
+        return;
+
+    d_tx_disconnected_owner = owner_id;
+
+    // If key/unkey is already in flight, the completion handler will perform
+    // any required automatic release.
+    if (d_tx_busy)
+        return;
+
+    if (!d_tx_suspended)
+    {
+        d_tx_disconnected_owner = 0U;
+        d_tx_remote_owner = 0U;
+        return;
+    }
+
+    d_tx_busy = true;
+    uiDockTx->setBusy(true);
+    remote->setTxState(true, true, owner_id);
+
+    if (!QMetaObject::invokeMethod(
+            d_tx_worker,
+            "requestUnkey",
+            Qt::QueuedConnection,
+            Q_ARG(quint64, owner_id)))
+    {
+        d_tx_busy = false;
+        d_tx_fault = true;
+        uiDockTx->setBusy(false);
+        remote->setTxFault(true);
+        uiDockTx->setCapability(
+            false, tr("Remote PTT owner disconnected; RX restoration could not be queued"));
+    }
+}
+
+void MainWindow::onTxTransitionFinished(quint64 owner,
+                                        bool keyed,
+                                        bool ok,
+                                        int state_value,
+                                        const QString &error)
+{
+    static const quint64 gui_owner = 1U;
+    const bool remote_owner = owner != gui_owner;
+    const quint64 request_id =
+        remote_owner && owner == d_tx_remote_owner
+            ? d_tx_remote_request_id
+            : 0U;
+
+    d_tx_busy = false;
+    uiDockTx->setBusy(false);
+
+    const tx_transition::state state =
+        static_cast<tx_transition::state>(state_value);
+
+    if (state == tx_transition::state::tx && ok)
+    {
+        d_tx_fault = false;
+        uiDockTx->setActive(true);
+
+        if (remote_owner)
+        {
+            d_tx_remote_owner = owner;
+            remote->setTxState(true, false, owner);
+            d_tx_remote_request_id = 0U;
+            if (request_id != 0U)
+                remote->completePtt(request_id, true, true, error);
+
+            // A remote owner that vanished while keying must not leave an
+            // unattended Gqrx-owned TX epoch active.
+            if (d_tx_disconnected_owner == owner)
+            {
+                d_tx_disconnected_owner = 0U;
+                d_tx_busy = true;
+                uiDockTx->setBusy(true);
+                remote->setTxState(true, true, owner);
+                if (!QMetaObject::invokeMethod(
+                        d_tx_worker,
+                        "requestUnkey",
+                        Qt::QueuedConnection,
+                        Q_ARG(quint64, owner)))
+                {
+                    d_tx_busy = false;
+                    d_tx_fault = true;
+                    uiDockTx->setBusy(false);
+                    remote->setTxFault(true);
+                    uiDockTx->setCapability(
+                        false,
+                        tr("Remote PTT owner disconnected; RX restoration could not be queued"));
+                }
+            }
+            else
+            {
+                // Disable local PTT while the remote client owns TX.
+                uiDockTx->setBusy(true);
+                uiDockTx->setStatus(tr("Transmit active — remote owner"));
+            }
+        }
+        else
+        {
+            remote->setTxState(true, false, 0U);
+
+            if (d_tx_gui_release_pending)
+            {
+                // The user already dekeyed while RX->TX was in flight.
+                // Dispatch the release immediately now that TX ownership
+                // actually exists.
+                uiDockTx->setStatus(tr("PTT release queued"));
+                requestTxPtt(false);
+            }
+            else
+            {
+                uiDockTx->setStatus(tr("Transmit active"));
+            }
+        }
+        return;
+    }
+
+    if (state == tx_transition::state::rx)
+    {
+        if (!remote_owner)
+            d_tx_gui_release_pending = false;
+        d_tx_remote_request_id = 0U;
+        if (remote_owner && request_id != 0U)
+            remote->completePtt(request_id, ok, false, error);
+        d_tx_remote_owner = 0U;
+        if (d_tx_disconnected_owner == owner)
+            d_tx_disconnected_owner = 0U;
+
+        d_tx_fault = false;
+        remote->setTxState(false, false, 0U);
+        remote->setTxFault(false);
+        uiDockTx->setBusy(false);
+        uiDockTx->setActive(false);
+        resumeReceiverAfterTx();
+        updateTxCapability();
+
+        if (!ok && !error.isEmpty())
+            uiDockTx->setStatus(
+                keyed ? tr("PTT rejected: %1").arg(error)
+                      : tr("RX restored with warning: %1").arg(error));
+        return;
+    }
+
+    if (!remote_owner)
+        d_tx_gui_release_pending = false;
+    d_tx_remote_request_id = 0U;
+    d_tx_fault = true;
+    remote->setTxFault(true);
+    if (remote_owner && request_id != 0U)
+        remote->completePtt(request_id, false, false, error);
+    uiDockTx->setActive(false);
+    const QString message = error.isEmpty()
+        ? tr("RX/TX ownership fault; restart Gqrx")
+        : tr("RX/TX ownership fault: %1").arg(error);
+    uiDockTx->setCapability(false, message);
+    uiDockTx->setStatus(message);
+    ui->statusBar->showMessage(message);
+}
+
 /**
  * @brief Set new LNB LO frequency.
  * @param freq_mhz The new frequency in MHz.
@@ -1010,11 +1616,16 @@ void MainWindow::setLnbLo(double freq_mhz)
         m_settings->remove("input/lnb_lo");
     else
         m_settings->setValue("input/lnb_lo", d_lnb_lo);
+
+    updateTxCapability();
 }
 
 /** Select new antenna connector. */
 void MainWindow::setAntenna(const QString& antenna)
 {
+    if (d_tx_suspended)
+        return;
+
     qDebug() << "New antenna selected:" << antenna;
     rx->set_antenna(antenna.toStdString());
 }
@@ -1045,12 +1656,18 @@ void MainWindow::setFilterOffset(qint64 freq_hz)
  */
 void MainWindow::setGain(const QString& name, double gain)
 {
+    if (d_tx_suspended)
+        return;
+
     rx->set_gain(name.toStdString(), gain);
 }
 
 /** Enable / disable hardware AGC. */
 void MainWindow::setAutoGain(bool enabled)
 {
+    if (d_tx_suspended)
+        return;
+
     rx->set_auto_gain(enabled);
     if (!enabled)
         uiDockInputCtl->restoreManualGains();
@@ -1064,6 +1681,9 @@ void MainWindow::setAutoGain(bool enabled)
  */
 void MainWindow::setFreqCorr(double ppm)
 {
+    if (d_tx_suspended)
+        return;
+
     if (ppm < -200.0)
         ppm = -200.0;
     else if (ppm > 200.0)
@@ -1089,6 +1709,9 @@ void MainWindow::setDcCancel(bool enabled)
 /** Enable/disable automatic IQ balance. */
 void MainWindow::setIqBalance(bool enabled)
 {
+    if (d_tx_suspended)
+        return;
+
     try
     {
         rx->set_iq_balance(enabled);
@@ -1640,6 +2263,13 @@ void MainWindow::stopAudioStreaming()
 /** Start I/Q recording. */
 void MainWindow::startIqRecording(const QString& recdir, const QString& format)
 {
+    if (d_tx_suspended)
+    {
+        ui->statusBar->showMessage(
+            tr("I/Q recording cannot change while TX owns the SDR"), 5000);
+        return;
+    }
+
     qDebug() << __func__;
     // generate file name using date, time, rf freq in kHz and BW in Hz
     // gqrx_iq_yyyymmdd_hhmmss_freq_bw_fc.raw
@@ -1707,6 +2337,13 @@ void MainWindow::startIqRecording(const QString& recdir, const QString& format)
 /** Stop current I/Q recording. */
 void MainWindow::stopIqRecording()
 {
+    if (d_tx_suspended)
+    {
+        ui->statusBar->showMessage(
+            tr("I/Q recording cannot change while TX owns the SDR"), 5000);
+        return;
+    }
+
     qDebug() << __func__;
 
     if (rx->stop_iq_recording())
@@ -1717,6 +2354,13 @@ void MainWindow::stopIqRecording()
 
 void MainWindow::startIqPlayback(const QString& filename, float samprate, qint64 center_freq)
 {
+    if (d_tx_suspended)
+    {
+        ui->statusBar->showMessage(
+            tr("I/Q playback cannot change while TX owns the SDR"), 5000);
+        return;
+    }
+
     if (ui->actionDSP->isChecked())
     {
         // suspend DSP while we reload settings
@@ -1761,6 +2405,13 @@ void MainWindow::startIqPlayback(const QString& filename, float samprate, qint64
 
 void MainWindow::stopIqPlayback()
 {
+    if (d_tx_suspended)
+    {
+        ui->statusBar->showMessage(
+            tr("I/Q playback cannot change while TX owns the SDR"), 5000);
+        return;
+    }
+
     if (ui->actionDSP->isChecked())
     {
         // suspend DSP while we reload settings
@@ -1939,6 +2590,8 @@ void MainWindow::enableFftFill(bool enable)
  */
 void MainWindow::on_actionDSP_triggered(bool checked)
 {
+    if (d_tx_suspended)
+        return;
     remote->setReceiverStatus(checked);
 
     if (checked)
@@ -1998,6 +2651,8 @@ void MainWindow::on_actionDSP_triggered(bool checked)
  */
 int MainWindow::on_actionIoConfig_triggered()
 {
+    if (d_tx_suspended)
+        return QDialog::Rejected;
     qDebug() << "Configure I/O devices.";
 
     auto *ioconf = new CIoConfig(m_settings, devList);
@@ -2047,6 +2702,8 @@ int MainWindow::firstTimeConfig()
 /** Load configuration activated by user. */
 void MainWindow::on_actionLoadSettings_triggered()
 {
+    if (d_tx_suspended)
+        return;
     auto cfgfile = QFileDialog::getOpenFileName(this, tr("Load settings"),
                                            m_last_dir.isEmpty() ? m_cfg_dir : m_last_dir,
                                            tr("Settings (*.conf)"));
@@ -2070,6 +2727,13 @@ void MainWindow::on_actionLoadSettings_triggered()
 /** Save configuration activated by user. */
 void MainWindow::on_actionSaveSettings_triggered()
 {
+    // Save As implicitly reloads the copied profile. While TX owns the SDR,
+    // loadConfig() correctly refuses that hardware mutation, so allowing the
+    // copy first would report a misleading partial success. Keep configuration
+    // persistence serialized with the same ownership gate as Load/I/O Config.
+    if (d_tx_suspended)
+        return;
+
     auto cfgfile = QFileDialog::getSaveFileName(this, tr("Save settings"),
                                            m_last_dir.isEmpty() ? m_cfg_dir : m_last_dir,
                                            tr("Settings (*.conf)"));
@@ -2178,6 +2842,9 @@ void MainWindow::on_actionRemoteConfig_triggered()
  */
 void MainWindow::on_actionAFSK1200_triggered()
 {
+    if (d_tx_suspended)
+        return;
+
     if (!d_have_audio)
     {
         QMessageBox msg_box;
@@ -2206,6 +2873,7 @@ void MainWindow::on_actionAFSK1200_triggered()
             dec_afsk1200->show();
 
             dec_timer->start(100);
+            updateTxCapability();
         }
         else
             QMessageBox::warning(this, tr("Gqrx error"),
@@ -2230,6 +2898,7 @@ void MainWindow::afsk1200win_closed()
     rx->stop_sniffer();
 
     dec_afsk1200 = nullptr;
+    updateTxCapability();
 }
 
 /** Show DXC Options. */

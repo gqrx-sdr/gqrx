@@ -31,6 +31,8 @@
 #include <gnuradio/top_block.h>
 #include <osmosdr/source.h>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "dsp/correct_iq_cc.h"
 #include "dsp/downconverter.h"
@@ -107,6 +109,27 @@ public:
 
     static const unsigned int DEFAULT_FFT_SIZE = 8192;
 
+    enum class source_acquire_result {
+        acquired,
+        not_acquired,
+        uncertain
+    };
+
+    struct input_source_state {
+        std::string descriptor;
+        double sample_rate = 0.0;
+        double center_frequency = 0.0;
+        double frequency_correction = 0.0;
+        bool automatic_gain = false;
+        std::vector<std::pair<std::string, double>> gains;
+        std::string antenna;
+        double analog_bandwidth = 0.0;
+        bool iq_balance = false;
+        bool was_running = false;
+        unsigned int decimation = 1U;
+        bool recording_iq = false;
+    };
+
     receiver(const std::string input_device="",
              const std::string audio_device="",
              unsigned int decimation=1);
@@ -115,6 +138,15 @@ public:
     void        start();
     void        stop();
     void        set_input_device(const std::string device);
+    const std::string &get_input_device(void) const { return input_devstr; }
+
+    bool        snapshot_input_source(input_source_state &state,
+                                      std::string &error) const;
+    bool        release_input_source(const input_source_state &state,
+                                     std::string &error);
+    source_acquire_result restore_input_source(const input_source_state &state,
+                                               std::string &error);
+
     void        set_output_device(const std::string device);
 
     std::vector<std::string> get_antennas(void) const;
@@ -231,6 +263,9 @@ public:
 
 private:
     void        connect_all(rx_chain type);
+    void        disconnect_input_chain();
+    void        connect_input_chain();
+    void        apply_input_rate_to_dsp(double rate);
 
 private:
     bool        d_running;          /*!< Whether receiver is running or not. */

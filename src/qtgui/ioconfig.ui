@@ -7,7 +7,7 @@
     <x>0</x>
     <y>0</y>
     <width>322</width>
-    <height>438</height>
+    <height>468</height>
    </rect>
   </property>
   <property name="windowTitle">
@@ -259,6 +259,23 @@
         </property>
        </widget>
       </item>
+      <item row="7" column="0">
+       <widget class="QLabel" name="txEnableLabel">
+        <property name="text">
+         <string>Transmit</string>
+        </property>
+       </widget>
+      </item>
+      <item row="7" column="1">
+       <widget class="QCheckBox" name="txEnableCheckBox">
+        <property name="toolTip">
+         <string>Expose TX controls for this input profile when the configured SDR has a supported, stable transmit identity. The transmitter remains disarmed until enabled in the Transmit dock.</string>
+        </property>
+        <property name="text">
+         <string>Allow TX for this input device</string>
+        </property>
+       </widget>
+      </item>
      </layout>
     </widget>
    </item>
@@ -345,6 +362,7 @@ Leave it at default unless you know what you are doing.</string>
   <tabstop>decimCombo</tabstop>
   <tabstop>bwSpinBox</tabstop>
   <tabstop>loSpinBox</tabstop>
+  <tabstop>txEnableCheckBox</tabstop>
   <tabstop>outDevCombo</tabstop>
   <tabstop>outSrCombo</tabstop>
  </tabstops>

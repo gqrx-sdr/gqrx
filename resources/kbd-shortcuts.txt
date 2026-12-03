@@ -13,6 +13,7 @@ Main window actions:
  F              Set focus to the frequency controller
  Z              Zero frequency offset
  Delete         Clear waterfall
+ Ctrl+Space     Toggle transmit PTT (when TX is enabled and supported)
  Ctrl+Q         Quit the program
 
 Receiver modes:
