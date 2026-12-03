@@ -72,6 +72,11 @@ CIoConfig::CIoConfig(QSettings * settings,
     // LNB LO
     ui->loSpinBox->setValue(1.0e-6 * settings->value("input/lnb_lo", 0.0).toDouble());
 
+    // TX is opt-in per input profile. This gate controls whether any TX UI is
+    // exposed; the Transmit dock has a separate arming checkbox.
+    ui->txEnableCheckBox->setChecked(
+        settings->value("input/tx_enabled", false).toBool());
+
     // Output device
     updateOutDev();
 
@@ -192,6 +197,11 @@ void CIoConfig::saveConfig()
 
     // input settings
     m_settings->setValue("input/device", ui->inDevEdit->text());  // "OK" button disabled if empty
+
+    if (ui->txEnableCheckBox->isChecked())
+        m_settings->setValue("input/tx_enabled", true);
+    else
+        m_settings->remove("input/tx_enabled");
 
     qint64 value = (qint64)(ui->bwSpinBox->value()*1.e6);
     if (value)

@@ -52,6 +52,53 @@ or if you want to use the same device under different configurations. You can
 load a configuration from the GUI or using the `-c` command line argument. See
 `gqrx --help` for a complete list of command line arguments.
 
+### Basic transmit support
+
+Basic half-duplex transmit support is available for AM, USB, LSB and NFM on a
+deliberately limited set of gr-osmosdr device identities:
+
+- single-channel UHD devices selected by a stable serial number or network
+  address; an explicit UHD subdevice selection is preserved
+- HackRF devices selected by a serial-number suffix
+- PlutoSDR through SoapySDR when selected by a backend-honored URI or hostname
+
+Transmit is fail-closed and opt-in. Multi-channel UHD descriptors are rejected
+rather than guessing a channel mapping. In **Configure I/O Devices**, enable
+**Allow TX for this input device** for the current profile. The Transmit dock
+then provides a separate **Enable transmit** arming switch. This arm is
+session-only and resets to off whenever a configuration is loaded. RX-only,
+ambiguous, discovery-only and unstable device descriptors do not expose TX.
+
+PTT is available from the Transmit dock, **Ctrl+Space**, and the Hamlib-compatible
+remote-control PTT commands. A remote client can release only the PTT epoch it
+owns, and disconnecting the owning client requests an automatic return to RX.
+
+TX uses a separate finite GNU Radio flowgraph and transfers the SDR exclusively
+from RX to TX and back for each PTT epoch. Microphone audio is buffered in a
+bounded per-PTT epoch with a 48 kHz, 300-3000 Hz voice passband. The default
+epoch retains the newest 100 ms of microphone audio starting before RX ownership
+is released, so software-side handoff time does not automatically discard the
+start of speech; older audio is dropped if that bound is exceeded to cap
+latency. The TX gain control maps to the device's reported gain range; it is
+not a calibrated RF power control.
+
+PTT is rejected while RX WAV audio recording is active. GNU Radio closes a WAV
+sink when the RX top block stops, and the supported GNU Radio 3.8 API has no
+portable append/reopen operation, so silently handing the SDR to TX would
+terminate the user's recording. Stop WAV recording before keying. I/Q recording
+has a separate source-topology handoff and is preserved.
+
+Before transmitting on an antenna, validate the exact hardware/driver
+combination into a suitable dummy load. In particular, verify RX-to-TX and
+TX-to-RX switching, center frequency, sample-rate restoration, gain restoration,
+first/last speech, repeated PTT cycles and application shutdown. Software drain
+is finite, but USB/driver/device buffering and RF-off latency are
+hardware-dependent and cannot be established by software-only tests.
+
+TX is disabled while an RX LNB/transverter offset or the AFSK1200 decoder is
+active. If ownership becomes uncertain during a hardware transition, Gqrx
+fails closed and requires a restart rather than guessing which side owns the SDR.
+
 Tutorials and howtos are being written and published on the website
 https://gqrx.dk/
 

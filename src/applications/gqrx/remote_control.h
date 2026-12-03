@@ -29,7 +29,9 @@
 #include <QStringList>
 #include <QTcpServer>
 #include <QTcpSocket>
+#include <QPointer>
 #include <QtNetwork>
+#include <map>
 #include <set>
 
 /* For gain_t and gain_list_t */
@@ -82,6 +84,15 @@ public:
         return rc_allowed_hosts;
     }
     void setReceiverStatus(bool enabled);
+    void setTxSuspended(bool suspended);
+    void setTxAvailable(bool available);
+    void setTxState(bool active, bool busy, quint64 remote_owner = 0U);
+    void setTxFault(bool fault);
+    void setTxMicGain(double mic_gain);
+    void completePtt(quint64 request_id,
+                     bool ok,
+                     bool active,
+                     const QString &error);
     void setGainStages(gain_list_t &gain_list);
 
 public slots:
@@ -121,6 +132,9 @@ signals:
     void dspChanged(bool value);
     void newRDSmode(bool value);
     void newAudioMuted(bool muted);
+    void pttRequested(bool keyed, quint64 request_id, quint64 owner_id);
+    void pttOwnerDisconnected(quint64 owner_id);
+    void txMicGainChanged(double value);
 
 private slots:
     void acceptConnection();
@@ -155,6 +169,25 @@ private:
     bool        hamlib_compatible;
     gain_list_t gains;             /*!< Possible and current gain settings */
     bool        is_audio_muted;
+    bool        tx_suspended;
+    bool        tx_available;
+    bool        tx_active;
+    bool        tx_transition_busy;
+    bool        tx_fault;
+    double      tx_mic_gain;
+    quint64     tx_remote_owner;
+    quint64     next_ptt_request_id;
+    quint64     next_ptt_owner_id;
+
+    struct pending_ptt {
+        QPointer<QTcpSocket> socket;
+        bool keyed = false;
+        quint64 owner = 0U;
+        bool dispatched = false;
+    };
+
+    std::map<QTcpSocket*, quint64> rc_ptt_owners;
+    std::map<quint64, pending_ptt> pending_ptt_requests;
 
     void        setNewRemoteFreq(qint64 freq);
     int         modeStrToInt(QString mode_str);
@@ -179,6 +212,10 @@ private:
     QString     cmd_LOS();
     QString     cmd_lnb_lo(QStringList cmdlist);
     QString     cmd_dump_state() const;
+    QString     cmd_get_ptt() const;
+    bool        beginPttRequest(QTcpSocket *socket,
+                                bool keyed,
+                                QString &immediate_answer);
 };
 
 #endif // REMOTE_CONTROL_H
