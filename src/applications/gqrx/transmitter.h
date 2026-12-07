@@ -21,6 +21,7 @@
 #pragma once
 
 #include <gnuradio/audio/source.h>
+#include <gnuradio/basic_block.h>
 #include <gnuradio/blocks/complex_to_mag_squared.h>
 #include <gnuradio/blocks/multiply_const.h>
 #include <gnuradio/blocks/probe_signal.h>
@@ -43,13 +44,18 @@ public:
     explicit transmitter();
     ~transmitter();
 
-    /*! Start transmitting. Throws std::runtime_error on failure. */
+    /*! Start transmitting. Throws std::runtime_error on failure.
+     *
+     * audio_input is an optional float source used instead of the microphone;
+     * it exists so the complete chain can be tested without audio hardware.
+     */
     bool start(const std::string &device,
                tx_modulator::mode mode,
                double freq_hz,
                double rf_gain_db,
                float drive,
-               float mic_gain_db);
+               float mic_gain_db,
+               gr::basic_block_sptr audio_input = nullptr);
 
     void stop();
     bool is_running() const { return d_running; }
@@ -69,7 +75,7 @@ public:
 private:
     gr::top_block_sptr tb;
     osmosdr::sink::sptr snk;
-    gr::audio::source::sptr audio_src;
+    gr::basic_block_sptr audio_src;
     gr::blocks::multiply_const_ff::sptr mic_gain;
     tx_modulator_sptr modulator;
     gr::blocks::multiply_const_cc::sptr drive_gain;

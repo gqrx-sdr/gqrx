@@ -44,7 +44,8 @@ bool transmitter::start(const std::string &device,
                         double freq_hz,
                         double rf_gain_db,
                         float drive,
-                        float mic_gain_db)
+                        float mic_gain_db,
+                        gr::basic_block_sptr audio_input)
 {
     if (d_running)
         stop();
@@ -87,7 +88,10 @@ bool transmitter::start(const std::string &device,
             qWarning() << "Unable to set TX gain:" << e.what();
         }
 
-        audio_src = gr::audio::source::make(AUDIO_RATE, "", true);
+        if (audio_input)
+            audio_src = audio_input;
+        else
+            audio_src = gr::audio::source::make(AUDIO_RATE, "", true);
 
         float mic_amplitude = std::pow(10.0f, mic_gain_db / 20.0f);
         mic_gain = gr::blocks::multiply_const_ff::make(mic_amplitude);

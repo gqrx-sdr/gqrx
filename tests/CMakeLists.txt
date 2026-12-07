@@ -36,3 +36,32 @@ else()
 endif()
 
 add_test(NAME test_remote_tx COMMAND test_remote_tx)
+
+add_executable(test_transmitter
+    test_transmitter.cpp
+    ${CMAKE_SOURCE_DIR}/src/applications/gqrx/transmitter.cpp
+    ${CMAKE_SOURCE_DIR}/src/dsp/tx_modulator.cpp
+)
+
+target_include_directories(test_transmitter PRIVATE
+    ${CMAKE_SOURCE_DIR}/src
+    ${GNURADIO_OSMOSDR_INCLUDE_DIRS}
+)
+
+target_link_libraries(test_transmitter
+    ${GNURADIO_OSMOSDR_LIBRARIES}
+    gnuradio::gnuradio-runtime
+    gnuradio::gnuradio-analog
+    gnuradio::gnuradio-blocks
+    gnuradio::gnuradio-filter
+    gnuradio::gnuradio-fft
+    gnuradio::gnuradio-audio
+)
+
+if(Qt6_FOUND)
+    target_link_libraries(test_transmitter Qt6::Core)
+else()
+    target_link_libraries(test_transmitter Qt5::Core)
+endif()
+
+add_test(NAME test_transmitter COMMAND test_transmitter)

@@ -95,7 +95,7 @@ jobs:
       - name: Configure
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DGQRX_BUILD_TESTS=ON
       - name: Build tests
-        run: cmake --build build -j4 --target test_tx_modulator test_remote_tx
+        run: cmake --build build -j4 --target test_tx_modulator test_remote_tx test_transmitter
       - name: Run tests
         run: ctest --test-dir build --output-on-failure
   macos-build:
