@@ -27,6 +27,20 @@ Supported commands:
     Get the value of the gain setting with the name <gain_name>
  L <gain_name>_GAIN <value>
     Set the value of the gain setting with the name <gain_name> to <value>
+ t
+    Get PTT status (0 = receive, 1 = transmit). Returns RPRT -11 if TX is
+    not available for the current device or demodulator.
+ T <status>
+    Set PTT status. <status> is 0 or 1. Returns RPRT -11 if TX is not
+    available for the current device or demodulator.
+ l RFPOWER
+    Get TX power (0.0 to 1.0).
+ L RFPOWER <power>
+    Set TX power (0.0 to 1.0).
+ l MICGAIN
+    Get microphone gain (0.0 to 1.0, where 0.5 is 0 dB).
+ L MICGAIN <gain>
+    Set microphone gain (0.0 to 1.0, mapped to -20 to +20 dB).
  p RDS_PI
     Get the RDS PI code (in hexadecimal). Returns 0000 if not applicable.
  p RDS_PS_NAME
@@ -62,6 +76,10 @@ Supported commands:
  LNB_LO [frequency]
     If frequency [Hz] is specified set the LNB LO frequency used for
     display. Otherwise print the current LNB LO frequency [Hz].
+ \get_ptt
+    Alias for t
+ \set_ptt <status>
+    Alias for T <status>
  \chk_vfo
     Get VFO option status (only usable for hamlib compatibility)
  \dump_state
@@ -73,9 +91,13 @@ Supported commands:
  V
     Set 'VFO' (only usable for hamlib compatibility)
  s
-    Get 'Split' mode (only usable for hamlib compatibility)
- S
-    Set 'Split' mode (only usable for hamlib compatibility)
+    Get split TX mode (0 = off, 1 = on with VFOB)
+ S <split> [vfo]
+    Set split TX mode. Returns RPRT -11 when TX is unavailable.
+ i
+    Get TX frequency [Hz] when split is on
+ I <frequency>
+    Set TX frequency [Hz]; enables split. Returns RPRT -11 when TX is unavailable.
  _
     Get version
 

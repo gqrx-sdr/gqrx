@@ -27,6 +27,9 @@
 #include <QSettings>
 #include <QString>
 
+class QCheckBox;
+class QLabel;
+
 #ifdef WITH_PULSEAUDIO
 #include "pulseaudio/pa_device_list.h"
 #elif WITH_PORTAUDIO
@@ -63,6 +66,7 @@ private:
     void updateDecimations(void);
     void updateInDev(const QSettings *settings, const std::map<QString, QVariant> &devList);
     void updateOutDev();
+    void updateTxDeviceLabel(const QString &device);
     int  idx2decim(int idx) const;
     int  decim2idx(int decim) const;
     static std::string escapeDevstr(std::string devstr);
@@ -71,6 +75,8 @@ private:
     Ui::CIoConfig  *ui;
     QSettings      *m_settings;
     QPushButton    *m_scanButton;
+    QCheckBox      *m_txEnable;
+    QLabel         *m_txDeviceLabel;
     std::map<QString, QVariant> *m_devList; // will point to devList from constructor
 
 #ifdef WITH_PULSEAUDIO

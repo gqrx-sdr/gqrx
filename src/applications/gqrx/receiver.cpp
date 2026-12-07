@@ -72,6 +72,10 @@ receiver::receiver(const std::string input_device,
       d_iq_rev(false),
       d_dc_cancel(false),
       d_iq_balance(false),
+      d_device_released(false),
+      d_auto_gain(false),
+      d_analog_bw(0.0),
+      d_freq_corr(0.0),
       d_demod(RX_DEMOD_OFF)
 {
 
@@ -157,7 +161,7 @@ receiver::~receiver()
 /** Start the receiver. */
 void receiver::start()
 {
-    if (!d_running)
+    if (!d_running && !d_device_released)
     {
         tb->start();
         d_running = true;
@@ -176,6 +180,185 @@ void receiver::stop()
 }
 
 /**
+ * @brief Close the RX device so the transmitter can open it.
+ * @returns True if the receiver was running before the device was released.
+ *
+ * Many SDRs (notably the HackRF) allow only one process or block to own the
+ * device at a time, so the source has to be destroyed before the TX sink can
+ * be created. All settings are cached and restored by reacquire_device().
+ */
+bool receiver::release_device()
+{
+    if (d_device_released)
+        return false;
+
+    bool was_running = d_running;
+
+    if (d_running)
+    {
+        tb->stop();
+        tb->wait();
+        d_running = false;
+    }
+
+    if (src)
+    {
+        if (d_recording_iq && iq_sink)
+        {
+            if (d_decim >= 2)
+                tb->disconnect(input_decim, 0, iq_sink, 0);
+            else
+                tb->disconnect(src, 0, iq_sink, 0);
+        }
+
+        if (d_decim >= 2)
+        {
+            tb->disconnect(src, 0, input_decim, 0);
+            tb->disconnect(input_decim, 0, iq_swap, 0);
+        }
+        else
+            tb->disconnect(src, 0, iq_swap, 0);
+
+#if GNURADIO_VERSION < 0x030802
+        // Work around GNU Radio bug #3184: make sure the previous device is closed.
+        src = osmosdr::source::make("file=" + escape_filename(get_zero_file()) +
+                                    ",freq=428e6,rate=96000,repeat=true,throttle=true");
+        if (d_decim >= 2)
+        {
+            tb->connect(src, 0, input_decim, 0);
+            tb->start();
+            tb->stop();
+            tb->wait();
+            tb->disconnect(src, 0, input_decim, 0);
+        }
+        else
+        {
+            tb->connect(src, 0, iq_swap, 0);
+            tb->start();
+            tb->stop();
+            tb->wait();
+            tb->disconnect(src, 0, iq_swap, 0);
+        }
+#endif
+
+        src.reset();
+    }
+
+    d_device_released = true;
+    qDebug() << "RX device released for TX:" << input_devstr.c_str();
+
+    return was_running;
+}
+
+/**
+ * @brief Reopen the RX device after transmitting and restore its settings.
+ * @param start Whether the receiver should be started again.
+ */
+void receiver::reacquire_device(bool start)
+{
+    if (!d_device_released)
+        return;
+
+    try
+    {
+        if (input_devstr.empty())
+            src = osmosdr::source::make("file=" + escape_filename(get_zero_file()) +
+                                        ",freq=428e6,rate=96000,repeat=true,throttle=true");
+        else
+            src = osmosdr::source::make(input_devstr);
+
+        if (d_input_rate > 0.0)
+            src->set_sample_rate(d_input_rate);
+
+        src->set_center_freq(d_rf_freq);
+
+        if (!d_antenna.empty())
+        {
+            try
+            {
+                src->set_antenna(d_antenna);
+            }
+            catch (std::exception &e)
+            {
+                qWarning() << "Antenna" << d_antenna.c_str()
+                           << "not on new device, ignoring";
+            }
+        }
+
+        if (d_analog_bw > 0.0)
+        {
+            try
+            {
+                src->set_bandwidth(d_analog_bw);
+            }
+            catch (std::exception &e)
+            {
+                qWarning() << "Analog bandwidth not accepted, ignoring";
+            }
+        }
+
+        if (d_freq_corr != 0.0)
+            src->set_freq_corr(d_freq_corr);
+
+        if (d_auto_gain)
+        {
+            src->set_gain_mode(true);
+        }
+        else
+        {
+            for (const auto &gain : d_gain_values)
+            {
+                try
+                {
+                    src->set_gain(gain.second, gain.first);
+                }
+                catch (std::exception &e)
+                {
+                    qWarning() << "Gain" << gain.first.c_str()
+                               << "not on new device, ignoring";
+                }
+            }
+        }
+
+        if (d_iq_balance)
+            src->set_iq_balance_mode(2);
+
+        if (d_decim >= 2)
+        {
+            tb->connect(src, 0, input_decim, 0);
+            tb->connect(input_decim, 0, iq_swap, 0);
+        }
+        else
+        {
+            tb->connect(src, 0, iq_swap, 0);
+        }
+
+        if (d_recording_iq && iq_sink)
+        {
+            if (d_decim >= 2)
+                tb->connect(input_decim, 0, iq_sink, 0);
+            else
+                tb->connect(src, 0, iq_sink, 0);
+        }
+
+        d_device_released = false;
+        qDebug() << "RX device reacquired after TX:" << input_devstr.c_str();
+    }
+    catch (std::exception &x)
+    {
+        src.reset();
+        qCritical() << "Failed to reacquire RX device:" << x.what();
+        throw;
+    }
+
+    if (start)
+    {
+        tb->start();
+        d_running = true;
+    }
+}
+
+/**
  * @brief Select new input device.
  * @param device
  */
@@ -190,7 +373,18 @@ void receiver::set_input_device(const std::string device)
     if (device.empty())
         return;
 
+    if (d_device_released)
+    {
+        qWarning() << "Cannot change input device while the RX device is released";
+        return;
+    }
+
     input_devstr = device;
+
+    // Old gains may not fit the new hardware.
+    d_gain_values.clear();
+    d_antenna.clear();
+    d_analog_bw = 0.0;
 
     // tb->lock() can hang occasionally
     if (d_running)
@@ -199,14 +393,17 @@ void receiver::set_input_device(const std::string device)
         tb->wait();
     }
 
-    if (d_decim >= 2)
+    if (src)
     {
-        tb->disconnect(src, 0, input_decim, 0);
-        tb->disconnect(input_decim, 0, iq_swap, 0);
-    }
-    else
-    {
-        tb->disconnect(src, 0, iq_swap, 0);
+        if (d_decim >= 2)
+        {
+            tb->disconnect(src, 0, input_decim, 0);
+            tb->disconnect(input_decim, 0, iq_swap, 0);
+        }
+        else
+        {
+            tb->disconnect(src, 0, iq_swap, 0);
+        }
     }
 
 #if GNURADIO_VERSION < 0x030802
@@ -303,16 +500,22 @@ void receiver::set_output_device(const std::string device)
 /** Get a list of available antenna connectors. */
 std::vector<std::string> receiver::get_antennas(void) const
 {
+    if (!src)
+        return std::vector<std::string>();
+
     return src->get_antennas();
 }
 
 /** Select antenna connector. */
 void receiver::set_antenna(const std::string &antenna)
 {
-    if (!antenna.empty())
-    {
+    if (antenna.empty())
+        return;
+
+    d_antenna = antenna;
+
+    if (src)
         src->set_antenna(antenna);
-    }
 }
 
 /**
@@ -325,6 +528,19 @@ double receiver::set_input_rate(double rate)
 {
     double  current_rate;
     bool    rate_has_changed;
+
+    if (!src || d_device_released)
+    {
+        d_input_rate = rate;
+        d_decim_rate = d_input_rate / (double)d_decim;
+        d_ddc_decim = std::max(1, (int)(d_decim_rate / TARGET_QUAD_RATE));
+        d_quad_rate = d_decim_rate / d_ddc_decim;
+        dc_corr->set_sample_rate(d_decim_rate);
+        ddc->set_decim_and_samp_rate(d_ddc_decim, d_decim_rate);
+        rx->set_quad_rate(d_quad_rate);
+        iq_fft->set_quad_rate(d_decim_rate);
+        return d_input_rate;
+    }
 
     current_rate = src->get_sample_rate();
     rate_has_changed = !(rate == current_rate ||
@@ -373,6 +589,12 @@ unsigned int receiver::set_input_decim(unsigned int decim)
 {
     if (decim == d_decim)
         return d_decim;
+
+    if (!src || d_device_released)
+    {
+        qWarning() << "Cannot change decimation while the RX device is released";
+        return d_decim;
+    }
 
     if (d_running)
     {
@@ -449,12 +671,21 @@ unsigned int receiver::set_input_decim(unsigned int decim)
  */
 double receiver::set_analog_bandwidth(double bw)
 {
-    return src->set_bandwidth(bw);
+    d_analog_bw = bw;
+
+    if (!src || d_device_released)
+        return d_analog_bw;
+
+    d_analog_bw = src->set_bandwidth(bw);
+    return d_analog_bw;
 }
 
 /** Get current analog bandwidth. */
 double receiver::get_analog_bandwidth(void) const
 {
+    if (!src || d_device_released)
+        return d_analog_bw;
+
     return src->get_bandwidth();
 }
 
@@ -515,7 +746,8 @@ void receiver::set_iq_balance(bool enable)
 
     d_iq_balance = enable;
 
-    src->set_iq_balance_mode(enable ? 2 : 0);
+    if (src)
+        src->set_iq_balance_mode(enable ? 2 : 0);
 }
 
 /**
@@ -538,7 +770,8 @@ receiver::status receiver::set_rf_freq(double freq_hz)
 {
     d_rf_freq = freq_hz;
 
-    src->set_center_freq(d_rf_freq);
+    if (src)
+        src->set_center_freq(d_rf_freq);
     // FIXME: read back frequency?
 
     return STATUS_OK;
@@ -551,7 +784,8 @@ receiver::status receiver::set_rf_freq(double freq_hz)
  */
 double receiver::get_rf_freq(void)
 {
-    d_rf_freq = src->get_center_freq();
+    if (src)
+        d_rf_freq = src->get_center_freq();
 
     return d_rf_freq;
 }
@@ -566,6 +800,9 @@ double receiver::get_rf_freq(void)
 receiver::status receiver::get_rf_range(double *start, double *stop, double *step)
 {
     osmosdr::freq_range_t range;
+
+    if (!src || d_device_released)
+        return STATUS_ERROR;
 
     range = src->get_freq_range();
 
@@ -588,6 +825,9 @@ receiver::status receiver::get_rf_range(double *start, double *stop, double *ste
 /** Get the names of available gain stages. */
 std::vector<std::string> receiver::get_gain_names()
 {
+    if (!src || d_device_released)
+        return std::vector<std::string>();
+
     return src->get_gain_names();
 }
 
@@ -605,6 +845,9 @@ receiver::status receiver::get_gain_range(std::string &name, double *start,
 {
     osmosdr::gain_range_t range;
 
+    if (!src || d_device_released)
+        return STATUS_ERROR;
+
     range = src->get_gain_range(name);
     *start = range.start();
     *stop  = range.stop();
@@ -615,14 +858,24 @@ receiver::status receiver::get_gain_range(std::string &name, double *start,
 
 receiver::status receiver::set_gain(std::string name, double value)
 {
-    src->set_gain(value, name);
+    d_gain_values[name] = value;
+
+    if (src)
+        src->set_gain(value, name);
 
     return STATUS_OK;
 }
 
 double receiver::get_gain(std::string name) const
 {
-    return src->get_gain(name);
+    if (src)
+        return src->get_gain(name);
+
+    auto it = d_gain_values.find(name);
+    if (it != d_gain_values.end())
+        return it->second;
+
+    return 0.0;
 }
 
 /**
@@ -633,7 +886,10 @@ double receiver::get_gain(std::string name) const
  */
 receiver::status receiver::set_auto_gain(bool automatic)
 {
-    src->set_gain_mode(automatic);
+    d_auto_gain = automatic;
+
+    if (src)
+        src->set_gain_mode(automatic);
 
     return STATUS_OK;
 }
@@ -716,7 +972,10 @@ receiver::status receiver::set_filter(double low, double high, filter_shape shap
 
 receiver::status receiver::set_freq_corr(double ppm)
 {
-    src->set_freq_corr(ppm);
+    d_freq_corr = ppm;
+
+    if (src)
+        src->set_freq_corr(ppm);
 
     return STATUS_OK;
 }
@@ -868,6 +1127,12 @@ receiver::status receiver::set_demod(rx_demod demod, bool force)
 
     if (!force && (demod == d_demod))
         return ret;
+
+    if (!src || d_device_released)
+    {
+        qWarning() << "Cannot change demodulator while the RX device is released";
+        return STATUS_ERROR;
+    }
 
     // tb->lock() seems to hang occasionally
     if (d_running)
@@ -1207,6 +1472,9 @@ receiver::status receiver::start_iq_recording(const std::string filename)
         return STATUS_ERROR;
     }
 
+    if (!src || d_device_released)
+        return STATUS_ERROR;
+
     try
     {
         iq_sink = gr::blocks::file_sink::make(sizeof(gr_complex), filename.c_str(), true);
@@ -1236,6 +1504,9 @@ receiver::status receiver::stop_iq_recording()
         return STATUS_ERROR;
     }
 
+    if (!src || d_device_released)
+        return STATUS_ERROR;
+
     tb->lock();
     iq_sink->close();
 
@@ -1258,6 +1529,9 @@ receiver::status receiver::stop_iq_recording()
 receiver::status receiver::seek_iq_file(long pos)
 {
     receiver::status status = STATUS_OK;
+
+    if (!src || d_device_released)
+        return STATUS_ERROR;
 
     tb->lock();
 

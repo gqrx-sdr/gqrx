@@ -30,6 +30,7 @@
 #include <gnuradio/blocks/wavfile_source.h>
 #include <gnuradio/top_block.h>
 #include <osmosdr/source.h>
+#include <map>
 #include <string>
 
 #include "dsp/correct_iq_cc.h"
@@ -116,6 +117,13 @@ public:
     void        stop();
     void        set_input_device(const std::string device);
     void        set_output_device(const std::string device);
+
+    /* Half-duplex T/R switching: close the RX device while the TX chain owns
+     * the hardware, then reopen it and restore the cached settings. */
+    bool        release_device();
+    void        reacquire_device(bool start);
+    bool        is_device_released() const { return d_device_released; }
+    std::string get_input_device() const { return input_devstr; }
 
     std::vector<std::string> get_antennas(void) const;
     void        set_antenna(const std::string &antenna);
@@ -249,9 +257,15 @@ private:
     bool        d_iq_rev;           /*!< Whether I/Q is reversed or not. */
     bool        d_dc_cancel;        /*!< Enable automatic DC removal. */
     bool        d_iq_balance;       /*!< Enable automatic IQ balance. */
+    bool        d_device_released;  /*!< Whether the RX device is released for TX. */
+    bool        d_auto_gain;        /*!< Cached AGC setting. */
+    double      d_analog_bw;        /*!< Cached analog bandwidth. */
+    double      d_freq_corr;        /*!< Cached frequency correction in ppm. */
 
     std::string input_devstr;  /*!< Current input device string. */
     std::string output_devstr; /*!< Current output device string. */
+    std::string d_antenna;     /*!< Cached antenna connector. */
+    std::map<std::string, double> d_gain_values; /*!< Cached gain settings. */
 
     rx_demod    d_demod;       /*!< Current demodulator. */
 

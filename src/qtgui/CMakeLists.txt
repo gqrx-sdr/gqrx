@@ -32,6 +32,8 @@ add_source_files(SRCS_LIST
 	dockrds.h
 	dockrxopt.cpp
 	dockrxopt.h
+	docktx.cpp
+	docktx.h
 	dxc_options.cpp
 	dxc_options.h
 	dxc_spots.cpp

@@ -66,6 +66,38 @@ jobs:
       - name: Validate appstream metadata
         if: matrix.image == 'ubuntu:24.04'
         run: appstreamcli validate --no-net dk.gqrx.gqrx.appdata.xml
+  unit-tests:
+    name: Unit tests
+    runs-on: ubuntu-latest
+    container:
+      image: ubuntu:24.04
+      env:
+        DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: Install dependencies
+        run: |
+          apt-get update -qq
+          apt-get install -y \
+            cmake \
+            libboost-dev \
+            libpulse-dev \
+            portaudio19-dev \
+            libsndfile-dev \
+            liblog4cpp5-dev \
+            gnuradio-dev \
+            gr-osmosdr \
+            liborc-0.4-dev \
+            qt6-base-dev \
+            libqt6svg6-dev \
+            libgl-dev
+      - name: Checkout code
+        uses: actions/checkout@v7
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DGQRX_BUILD_TESTS=ON
+      - name: Build tests
+        run: cmake --build build -j4 --target test_tx_modulator test_remote_tx test_transmitter
+      - name: Run tests
+        run: ctest --test-dir build --output-on-failure
   macos-build:
     name: MacOS CI
     strategy:

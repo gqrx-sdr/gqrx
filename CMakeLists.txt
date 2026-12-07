@@ -274,6 +274,13 @@ install(FILES resources/icons/dk.gqrx.gqrx.svg DESTINATION share/icons/hicolor/s
 # Add subdirectories
 add_subdirectory(src)
 
+# Optional offline unit tests
+option(GQRX_BUILD_TESTS "Build unit tests" OFF)
+if(GQRX_BUILD_TESTS)
+    enable_testing()
+    add_subdirectory(tests)
+endif()
+
 # uninstall target
 # https://cmake.org/Wiki/CMake_FAQ#Can_I_do_.22make_uninstall.22_with_CMake.3F
 configure_file(

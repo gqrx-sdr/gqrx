@@ -41,7 +41,13 @@
 #include "osxaudio/device_list.h"
 #endif
 
+#include <QCheckBox>
+#include <QGroupBox>
+#include <QLabel>
+#include <QVBoxLayout>
+
 #include "qtgui/ioconfig.h"
+#include "applications/gqrx/tx_device_support.h"
 #include "ui_ioconfig.h"
 
 
@@ -54,6 +60,24 @@ CIoConfig::CIoConfig(QSettings * settings,
     m_devList(&devList)
 {
     ui->setupUi(this);
+
+    // Transmit options
+    auto *txGroup = new QGroupBox(tr("Transmit"), this);
+    auto *txLayout = new QVBoxLayout(txGroup);
+    m_txEnable = new QCheckBox(tr("Enable transmit (TX)"), txGroup);
+    m_txEnable->setChecked(settings->value("tx/enabled", true).toBool());
+    m_txEnable->setToolTip(tr("Uncheck to hide all transmit controls. TX is only "
+                              "available on transmit-capable SDRs."));
+    txLayout->addWidget(m_txEnable);
+
+    m_txDeviceLabel = new QLabel(txGroup);
+    m_txDeviceLabel->setWordWrap(true);
+    txLayout->addWidget(m_txDeviceLabel);
+
+    int tx_index = ui->verticalLayout->indexOf(ui->buttonBox);
+    if (tx_index < 0)
+        tx_index = ui->verticalLayout->count();
+    ui->verticalLayout->insertWidget(tx_index, txGroup);
 
     // update input device list
     updateInDev(settings, *m_devList);
@@ -85,6 +109,8 @@ CIoConfig::CIoConfig(QSettings * settings,
     connect(ui->inSrCombo, SIGNAL(editTextChanged(QString)), this, SLOT(inputRateChanged(QString)));
     connect(ui->decimCombo, SIGNAL(currentIndexChanged(int)), this, SLOT(decimationChanged(int)));
     connect(m_scanButton, SIGNAL(clicked(bool)), this, SLOT(onScanButtonClicked()));
+
+    updateTxDeviceLabel(ui->inDevEdit->text());
 }
 
 CIoConfig::~CIoConfig()
@@ -192,6 +218,7 @@ void CIoConfig::saveConfig()
 
     // input settings
     m_settings->setValue("input/device", ui->inDevEdit->text());  // "OK" button disabled if empty
+    m_settings->setValue("tx/enabled", m_txEnable->isChecked());
 
     qint64 value = (qint64)(ui->bwSpinBox->value()*1.e6);
     if (value)
@@ -715,6 +742,19 @@ void CIoConfig::inputDevstrChanged(const QString &text)
         ui->buttonBox->button(QDialogButtonBox::Ok)->setEnabled(false);
     else
         ui->buttonBox->button(QDialogButtonBox::Ok)->setEnabled(true);
+
+    updateTxDeviceLabel(text);
+}
+
+void CIoConfig::updateTxDeviceLabel(const QString &device)
+{
+    const bool supported = tx_device_support::supports_tx(device.toStdString());
+
+    m_txEnable->setEnabled(supported);
+    if (supported)
+        m_txDeviceLabel->setText(tr("This device supports transmit."));
+    else
+        m_txDeviceLabel->setText(tr("This device is receive-only; TX controls will be hidden."));
 }
 
 /**
