@@ -25,6 +25,9 @@
 #include <QPushButton>
 #include <QSignalBlocker>
 #include <QSlider>
+#include <QSpinBox>
+#include <QCheckBox>
+#include <QComboBox>
 #include <QVBoxLayout>
 #include <algorithm>
 #include <cmath>
@@ -95,6 +98,23 @@ DockTx::DockTx(QWidget *parent)
     rfValueLabel = new QLabel(widget);
     form->addRow(tr("TX gain"), make_row(rfSlider, rfValueLabel));
 
+    offsetSpin = new QSpinBox(widget);
+    offsetSpin->setRange(-5000, 5000);
+    offsetSpin->setValue(0);
+    offsetSpin->setSuffix(tr(" kHz"));
+    form->addRow(tr("TX offset"), offsetSpin);
+
+    splitCheck = new QCheckBox(tr("Split"), widget);
+    form->addRow(splitCheck);
+
+    ctcssCombo = new QComboBox(widget);
+    ctcssCombo->addItem(tr("Off"), 0.0);
+    ctcssCombo->addItem(tr("67.0 Hz"), 67.0);
+    ctcssCombo->addItem(tr("88.5 Hz"), 88.5);
+    ctcssCombo->addItem(tr("103.5 Hz"), 103.5);
+    ctcssCombo->addItem(tr("123.0 Hz"), 123.0);
+    form->addRow(tr("CTCSS"), ctcssCombo);
+
     layout->addLayout(form);
 
     levelLabel = new QLabel(tr("TX level: --"), widget);
@@ -122,6 +142,11 @@ DockTx::DockTx(QWidget *parent)
     connect(driveSlider, &QSlider::valueChanged, this, &DockTx::onDriveChanged);
     connect(micSlider, &QSlider::valueChanged, this, &DockTx::onMicGainChanged);
     connect(rfSlider, &QSlider::valueChanged, this, &DockTx::onRfGainChanged);
+    connect(offsetSpin, QOverload<int>::of(&QSpinBox::valueChanged),
+            this, &DockTx::onOffsetChanged);
+    connect(splitCheck, &QCheckBox::stateChanged, this, &DockTx::onSplitChanged);
+    connect(ctcssCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
+            this, &DockTx::onCtcssChanged);
 
     updateDriveLabel();
     updateMicLabel();
@@ -137,6 +162,9 @@ void DockTx::readSettings(QSettings *settings)
     int drive_value = settings->value("tx/drive", 50).toInt();
     int mic_value = settings->value("tx/mic_gain", 0).toInt();
     d_rf_gain = settings->value("tx/rf_gain", 0.0).toDouble();
+    int offset_value = settings->value("tx/offset_hz", 0).toInt();
+    bool split_value = settings->value("tx/split", false).toBool();
+    float ctcss_value = settings->value("tx/ctcss", 0.0).toFloat();
 
     {
         QSignalBlocker block(driveSlider);
@@ -145,6 +173,19 @@ void DockTx::readSettings(QSettings *settings)
     {
         QSignalBlocker block(micSlider);
         micSlider->setValue(std::max(-20, std::min(20, mic_value)));
+    }
+    {
+        QSignalBlocker block(offsetSpin);
+        offsetSpin->setValue(std::max(-5000, std::min(5000, offset_value / 1000)));
+    }
+    {
+        QSignalBlocker block(splitCheck);
+        splitCheck->setChecked(split_value);
+    }
+    {
+        QSignalBlocker block(ctcssCombo);
+        int idx = ctcssCombo->findData((double)ctcss_value);
+        ctcssCombo->setCurrentIndex(idx < 0 ? 0 : idx);
     }
 
     updateDriveLabel();
@@ -157,6 +198,9 @@ void DockTx::saveSettings(QSettings *settings)
     settings->setValue("tx/drive", drive());
     settings->setValue("tx/mic_gain", micGain());
     settings->setValue("tx/rf_gain", rfGain());
+    settings->setValue("tx/offset_hz", txOffsetHz());
+    settings->setValue("tx/split", splitOn());
+    settings->setValue("tx/ctcss", ctcssFreq());
 }
 
 int DockTx::drive() const
@@ -172,6 +216,40 @@ double DockTx::micGain() const
 double DockTx::rfGain() const
 {
     return d_rf_gain;
+}
+
+int DockTx::txOffsetHz() const
+{
+    return offsetSpin->value() * 1000;
+}
+
+bool DockTx::splitOn() const
+{
+    return splitCheck->isChecked();
+}
+
+void DockTx::setOffsetHz(int hz)
+{
+    QSignalBlocker block(offsetSpin);
+    offsetSpin->setValue(std::max(-5000, std::min(5000, hz / 1000)));
+}
+
+void DockTx::setSplit(bool on)
+{
+    QSignalBlocker block(splitCheck);
+    splitCheck->setChecked(on);
+}
+
+float DockTx::ctcssFreq() const
+{
+    return (float)ctcssCombo->currentData().toDouble();
+}
+
+void DockTx::setCtcss(float freq)
+{
+    QSignalBlocker block(ctcssCombo);
+    int idx = ctcssCombo->findData((double)freq);
+    ctcssCombo->setCurrentIndex(idx < 0 ? 0 : idx);
 }
 
 void DockTx::setPtt(bool transmitting)
@@ -312,6 +390,23 @@ void DockTx::onRfGainChanged(int value)
     d_rf_gain = d_rf_start + value * d_rf_step;
     updateRfLabel();
     emit rfGainChanged(d_rf_gain);
+}
+
+void DockTx::onOffsetChanged(int value)
+{
+    Q_UNUSED(value);
+    emit offsetChanged(offsetSpin->value() * 1000);
+}
+
+void DockTx::onSplitChanged(int state)
+{
+    emit splitChanged(state == Qt::Checked);
+}
+
+void DockTx::onCtcssChanged(int index)
+{
+    Q_UNUSED(index);
+    emit ctcssChanged(ctcssFreq());
 }
 
 void DockTx::updateDriveLabel()

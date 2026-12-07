@@ -59,6 +59,8 @@ RemoteControl::RemoteControl(QObject *parent) :
     tx_ptt = false;
     tx_power = 0.5f;
     tx_mic_gain = 0.5f;
+    tx_split = false;
+    tx_freq = 0;
 
     rc_port = DEFAULT_RC_PORT;
     rc_allowed_hosts.append(DEFAULT_RC_ALLOWED_HOSTS);
@@ -195,7 +197,14 @@ void RemoteControl::socketDisconnect()
 	QTcpSocket *socket = (QTcpSocket*)sender();
 	rc_sockets.erase(socket);
 	socket->close();
-	socket->deleteLater();	
+	socket->deleteLater();
+
+    // Unkey if the client went away while keyed.
+    if (tx_ptt)
+    {
+        tx_ptt = false;
+        emit newPtt(false);
+    }
 }
 
 /*! \brief Start reading from the socket.
@@ -252,7 +261,11 @@ void RemoteControl::startRead()
         else if (cmd == "s")
             answer = cmd_get_split_vfo();
         else if (cmd == "S")
-            answer = cmd_set_split_vfo();
+            answer = cmd_set_split_vfo(cmdlist);
+        else if (cmd == "i")
+            answer = cmd_get_split_freq();
+        else if (cmd == "I")
+            answer = cmd_set_split_freq(cmdlist);
         else if (cmd == "p")
             answer = cmd_get_param(cmdlist);
         else if (cmd == "_")
@@ -447,6 +460,16 @@ void RemoteControl::setTxPowerStatus(float power)
 void RemoteControl::setMicGainStatus(float gain)
 {
     tx_mic_gain = std::max(0.0f, std::min(1.0f, gain));
+}
+
+void RemoteControl::setSplitStatus(bool split)
+{
+    tx_split = split;
+}
+
+void RemoteControl::setTxFreqStatus(qint64 freq)
+{
+    tx_freq = freq;
 }
 
 /*! \brief Set value for a specific gain setting (from DockInputCtl). */
@@ -963,6 +986,9 @@ QString RemoteControl::cmd_set_func(QStringList cmdlist)
 /* Get PTT status */
 QString RemoteControl::cmd_get_ptt() const
 {
+    if (!tx_available)
+        return QString("RPRT -11\n");
+
     return QString("%1\n").arg(tx_ptt ? 1 : 0);
 }
 
@@ -984,6 +1010,10 @@ QString RemoteControl::cmd_set_ptt(QStringList cmdlist)
 
     tx_ptt = transmitting;
     emit newPtt(transmitting);
+
+    // Report the state after emit, not blind RPRT 0.
+    if (transmitting && !tx_ptt)
+        return QString("RPRT 1\n");
 
     return QString("RPRT 0\n");
 }
@@ -1030,16 +1060,40 @@ QString RemoteControl::cmd_set_vfo(QStringList cmdlist)
     return answer;
 };
 
-/* Get 'Split' mode (fake, only for hamlib) */
 QString RemoteControl::cmd_get_split_vfo() const
 {
-    return QString("0\nVFOA\n");
-};
+    return QString("%1\n%2\n").arg(tx_split ? 1 : 0).arg(tx_split ? "VFOB" : "VFOA");
+}
 
-/* Set 'Split' mode (fake, only for hamlib) */
-QString RemoteControl::cmd_set_split_vfo()
+QString RemoteControl::cmd_set_split_vfo(QStringList cmdlist)
 {
-    return QString("RPRT 1\n");
+    if (!tx_available)
+        return QString("RPRT -11\n");
+    QString arg = cmdlist.value(1, "");
+    bool split = (arg == "1" || arg.compare("VFOB", Qt::CaseInsensitive) == 0);
+    tx_split = split;
+    emit newSplit(split);
+    return QString("RPRT 0\n");
+}
+
+QString RemoteControl::cmd_get_split_freq() const
+{
+    if (!tx_available)
+        return QString("RPRT -11\n");
+    return QString("%1\n").arg(tx_freq);
+}
+
+QString RemoteControl::cmd_set_split_freq(QStringList cmdlist)
+{
+    if (!tx_available)
+        return QString("RPRT -11\n");
+    bool ok = false;
+    qint64 freq = cmdlist.value(1, "").toLongLong(&ok);
+    if (!ok)
+        return QString("RPRT 1\n");
+    tx_freq = freq;
+    emit newTxFreq(freq);
+    return QString("RPRT 0\n");
 }
 
 /* Get info */
@@ -1101,7 +1155,8 @@ QString RemoteControl::cmd_dump_state() const
     /* 0x22d = AM | USB | LSB | FM | AMS; TX power is not calibrated, so the
      * 0..1000 mW range is only a nominal capability announcement. */
     const QString tx_ranges = tx_available
-        ? QString("0.000000 10000000000.000000 0x22d 0 1000 0x1 0x0\n")
+        ? QString("0.000000 10000000000.000000 0x22d 0 1000 0x1 0x0\n"
+                  "0 0 0 0 0 0 0\n")
         : QString("0 0 0 0 0 0 0\n");
 
     const QString get_levels = tx_available

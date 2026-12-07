@@ -136,6 +136,7 @@ private:
     bool         d_tx_available;
     bool         d_tx_mode_ok;
     bool         d_tx_active;
+    bool         d_ptt_busy;
 
     std::map<QString, QVariant> devList;
 
@@ -210,6 +211,9 @@ private slots:
     void setTxRfGain(double gain_db);
     void setTxPowerFromRemote(float power);
     void setTxMicGainFromRemote(float gain);
+    void setTxSplit(bool split);
+    void setTxFreq(qint64 freq);
+    void setTxOffset(int hz);
 
     /* audio recording and playback */
     void startAudioRec(const QString& filename);

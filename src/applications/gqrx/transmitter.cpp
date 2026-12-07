@@ -40,12 +40,13 @@ transmitter::~transmitter()
 }
 
 bool transmitter::start(const std::string &device,
-                        tx_modulator::mode mode,
-                        double freq_hz,
-                        double rf_gain_db,
-                        float drive,
-                        float mic_gain_db,
-                        gr::basic_block_sptr audio_input)
+                       tx_modulator::mode mode,
+                       double freq_hz,
+                       double rf_gain_db,
+                       float drive,
+                       float mic_gain_db,
+                       gr::basic_block_sptr audio_input,
+                       float ctcss_freq)
 {
     if (d_running)
         stop();
@@ -106,7 +107,7 @@ bool transmitter::start(const std::string &device,
         float mic_amplitude = std::pow(10.0f, mic_gain_db / 20.0f);
         mic_gain = gr::blocks::multiply_const_ff::make(mic_amplitude);
 
-        modulator = make_tx_modulator(mode, AUDIO_RATE, d_sample_rate, 5000.0);
+        modulator = make_tx_modulator(mode, AUDIO_RATE, d_sample_rate, 5000.0, ctcss_freq);
 
         float drive_amplitude = std::max(0.0f, std::min(1.0f, drive));
         drive_gain = gr::blocks::multiply_const_cc::make(drive_amplitude);

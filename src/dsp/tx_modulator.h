@@ -51,10 +51,11 @@ public:
         MODE_AM = 0,   /*!< Amplitude modulation. */
         MODE_NFM = 1,  /*!< Narrowband FM. */
         MODE_USB = 2,  /*!< Upper sideband. */
-        MODE_LSB = 3   /*!< Lower sideband. */
+        MODE_LSB = 3,  /*!< Lower sideband. */
+        MODE_CW = 4    /*!< Continuous wave carrier. */
     };
 
-    tx_modulator(mode mode, double audio_rate, double rf_rate, double deviation_hz);
+    tx_modulator(mode mode, double audio_rate, double rf_rate, double deviation_hz, double ctcss_freq = 0.0, double ctcss_dev = 500.0);
     ~tx_modulator() override;
 
     mode get_mode() const { return d_mode; }
@@ -64,6 +65,8 @@ private:
     double              d_audio_rate;
     double              d_rf_rate;
     double              d_deviation_hz;
+    double              d_ctcss_freq;
+    double              d_ctcss_dev;
 
     std::vector<float>    d_audio_taps;
     std::vector<float>    d_resamp_taps;
@@ -85,4 +88,6 @@ private:
 tx_modulator_sptr make_tx_modulator(tx_modulator::mode mode,
                                     double audio_rate,
                                     double rf_rate,
-                                    double deviation_hz = 5000.0);
+                                    double deviation_hz = 5000.0,
+                                    double ctcss_freq = 0.0,
+                                    double ctcss_dev = 500.0);

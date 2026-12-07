@@ -54,7 +54,8 @@ public:
                double rf_gain_db,
                float drive,
                float mic_gain_db,
-               gr::basic_block_sptr audio_input = nullptr);
+               gr::basic_block_sptr audio_input = nullptr,
+               float ctcss_freq = 0.0f);
 
     void stop();
     bool is_running() const { return d_running; }

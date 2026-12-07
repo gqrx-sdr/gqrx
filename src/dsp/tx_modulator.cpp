@@ -20,10 +20,13 @@
  */
 #include <gnuradio/analog/frequency_modulator_fc.h>
 #include <gnuradio/analog/rail_ff.h>
+#include <gnuradio/analog/sig_source.h>
 #include <gnuradio/blocks/add_const_ff.h>
+#include <gnuradio/blocks/add_blk.h>
 #include <gnuradio/blocks/conjugate_cc.h>
 #include <gnuradio/blocks/float_to_complex.h>
 #include <gnuradio/blocks/multiply_const.h>
+#include <gnuradio/blocks/null_sink.h>
 #include <gnuradio/filter/fir_filter_blk.h>
 #include <gnuradio/filter/firdes.h>
 #include <gnuradio/filter/hilbert_fc.h>
@@ -34,6 +37,7 @@ typedef gr::filter::rational_resampler_base_ccf rational_resampler_ccf_t;
 #include <gnuradio/filter/rational_resampler.h>
 typedef gr::filter::rational_resampler_ccf rational_resampler_ccf_t;
 #endif
+#include <gnuradio/filter/mmse_resampler_cc.h>
 #include <gnuradio/io_signature.h>
 #include <cmath>
 #include <stdexcept>
@@ -54,23 +58,29 @@ static unsigned int gcd_u(unsigned int a, unsigned int b)
 tx_modulator_sptr make_tx_modulator(tx_modulator::mode mode,
                                     double audio_rate,
                                     double rf_rate,
-                                    double deviation_hz)
+                                    double deviation_hz,
+                                     double ctcss_freq,
+                                     double ctcss_dev)
 {
     return gnuradio::get_initial_sptr(
-        new tx_modulator(mode, audio_rate, rf_rate, deviation_hz));
+        new tx_modulator(mode, audio_rate, rf_rate, deviation_hz, ctcss_freq, ctcss_dev));
 }
 
 tx_modulator::tx_modulator(tx_modulator::mode mode,
                            double audio_rate,
                            double rf_rate,
-                           double deviation_hz)
+                           double deviation_hz,
+                           double ctcss_freq,
+                           double ctcss_dev)
     : gr::hier_block2("tx_modulator",
                       gr::io_signature::make(1, 1, sizeof(float)),
                       gr::io_signature::make(1, 1, sizeof(gr_complex))),
       d_mode(mode),
       d_audio_rate(audio_rate),
       d_rf_rate(rf_rate),
-      d_deviation_hz(deviation_hz)
+      d_deviation_hz(deviation_hz),
+      d_ctcss_freq(ctcss_freq),
+      d_ctcss_dev(ctcss_dev)
 {
     if (audio_rate < 8000.0 || rf_rate < audio_rate)
         throw std::runtime_error("tx_modulator: invalid sample rate");
@@ -145,14 +155,23 @@ void tx_modulator::build_modulator()
         double sensitivity = 2.0 * M_PI * d_deviation_hz / d_audio_rate;
         auto fm = gr::analog::frequency_modulator_fc::make(sensitivity);
 
-        connect(d_limiter, 0, fm, 0);
+        if (d_ctcss_freq > 0.0)
+        {
+            float ampl = (float)(d_ctcss_dev / d_deviation_hz);
+            auto tone = gr::analog::sig_source_f::make(d_audio_rate, gr::analog::GR_SIN_WAVE, d_ctcss_freq, ampl, 0.0f);
+            auto sum = gr::blocks::add_ff::make(1);
+            connect(d_limiter, 0, sum, 0);
+            connect(tone, 0, sum, 1);
+            connect(sum, 0, fm, 0);
+        }
+        else
+            connect(d_limiter, 0, fm, 0);
 
         d_mod_output = fm;
         break;
     }
     case MODE_USB:
     case MODE_LSB:
-    default:
     {
         auto hilbert = gr::filter::hilbert_fc::make(101, gr::fft::window::WIN_HAMMING);
 
@@ -165,6 +184,17 @@ void tx_modulator::build_modulator()
             connect(hilbert, 0, conjugate, 0);
             d_mod_output = conjugate;
         }
+        break;
+    }
+    case MODE_CW:
+    default:
+    {
+        // Keyed carrier, audio ignored.
+        auto mute = gr::blocks::null_sink::make(sizeof(float));
+        connect(d_limiter, 0, mute, 0);
+        auto carrier = gr::analog::sig_source_c::make(
+            d_audio_rate, gr::analog::GR_CONST_WAVE, 0.0, 0.5, 0.0);
+        d_mod_output = carrier;
         break;
     }
     }
@@ -234,19 +264,28 @@ void tx_modulator::build_resampler()
     unsigned int interp2 = rf / divisor2;
     unsigned int decim2 = base / divisor2;
 
-    if (interp2 > 4096 || decim2 > 4096)
-        throw std::runtime_error("tx_modulator: RF and base rates are not commensurate");
+    if (interp2 <= 4096 && decim2 <= 4096)
+    {
+        d_resamp2_taps = gr::filter::firdes::low_pass((double)interp2,
+                                                      d_rf_rate,
+                                                      cutoff,
+                                                      transition,
+                                                      gr::fft::window::WIN_HAMMING);
 
-    d_resamp2_taps = gr::filter::firdes::low_pass((double)interp2,
-                                                  d_rf_rate,
-                                                  cutoff,
-                                                  transition,
-                                                  gr::fft::window::WIN_HAMMING);
+        auto resampler2 = rational_resampler_ccf_t::make(interp2,
+                                                         decim2,
+                                                         d_resamp2_taps);
 
-    auto resampler2 = rational_resampler_ccf_t::make(interp2,
-                                                     decim2,
-                                                     d_resamp2_taps);
+        connect(resampler1, 0, resampler2, 0);
+        connect(resampler2, 0, self(), 0);
+        return;
+    }
 
-    connect(resampler1, 0, resampler2, 0);
-    connect(resampler2, 0, self(), 0);
+    // Odd clocks need MMSE, not a huge rational ratio.
+    double frac = d_rf_rate / base_rate;
+
+    auto arb = gr::filter::mmse_resampler_cc::make(0.0, (float)frac);
+
+    connect(resampler1, 0, arb, 0);
+    connect(arb, 0, self(), 0);
 }

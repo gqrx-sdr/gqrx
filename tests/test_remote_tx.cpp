@@ -124,11 +124,47 @@ int main(int argc, char *argv[])
     check(state.contains("0x40003020"), "dump_state advertises TX levels");
     check(state.contains("0x22d"), "dump_state advertises TX modes");
 
+    // Both range lists need their own zero terminator, otherwise hamlib
+    // reads the tuning steps as another TX range.
+    {
+        QStringList lines = state.split("\n");
+        int tx_idx = -1;
+        for (int i = 0; i < lines.size(); i++)
+        {
+            if (lines[i].contains("0x22d"))
+            {
+                tx_idx = i;
+                break;
+            }
+        }
+        check(tx_idx >= 0, "dump_state has a TX range line");
+        if (tx_idx >= 0 && tx_idx + 1 < lines.size())
+            check(lines[tx_idx + 1].trimmed() == "0 0 0 0 0 0 0",
+                  "dump_state terminates the TX range list");
+    }
+
     check(send_cmd(socket, "\\get_ptt\n") == "0", "\\get_ptt alias");
 
     rc.setTxAvailable(false);
     check(send_cmd(socket, "T 1\n") == "RPRT -11", "PTT is rejected when TX is unavailable");
+    check(send_cmd(socket, "t\n") == "RPRT -11", "get_ptt reports RPRT -11 without TX");
+    check(send_cmd(socket, "\\get_ptt\n") == "RPRT -11", "\\get_ptt reports RPRT -11 without TX");
     check(send_cmd(socket, "T 0\n") == "RPRT 0", "PTT can always be released");
+
+    rc.setTxAvailable(true);
+    check(send_cmd(socket, "s\n") == "0\nVFOA", "split starts off");
+    check(send_cmd(socket, "S 1 VFOB\n") == "RPRT 0", "split can be enabled");
+    check(send_cmd(socket, "s\n") == "1\nVFOB", "split reads back");
+    check(send_cmd(socket, "I 145500000\n") == "RPRT 0", "TX freq can be set");
+    check(send_cmd(socket, "i\n") == "145500000", "TX freq reads back");
+    check(send_cmd(socket, "S 0\n") == "RPRT 0", "split can be disabled");
+
+    // Simulate a failed start: MainWindow resets the state after emit.
+    rc.setTxAvailable(true);
+    QObject::disconnect(&rc, &RemoteControl::newPtt, 0, 0);
+    QObject::connect(&rc, &RemoteControl::newPtt,
+                     [&rc](bool on) { if (on) rc.setPttStatus(false); });
+    check(send_cmd(socket, "T 1\n") != "RPRT 0", "failed start is not acked as RPRT 0");
 
     socket.close();
     rc.stop_server();

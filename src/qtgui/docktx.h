@@ -28,6 +28,9 @@ class QLabel;
 class QProgressBar;
 class QPushButton;
 class QSlider;
+class QSpinBox;
+class QCheckBox;
+class QComboBox;
 
 /*! \brief Transmit controls dock. */
 class DockTx : public QDockWidget
@@ -44,6 +47,9 @@ public:
     int    drive() const;
     double micGain() const;
     double rfGain() const;
+    int    txOffsetHz() const;
+    bool   splitOn() const;
+    float  ctcssFreq() const;
 
     void setPtt(bool transmitting);
     void setPttEnabled(bool enabled);
@@ -54,18 +60,27 @@ public:
     void setRfGainRange(double start, double stop, double step);
     void setRfGain(double gain);
     void setLevel(float dbfs);
+    void setOffsetHz(int hz);
+    void setSplit(bool on);
+    void setCtcss(float freq);
 
 signals:
     void pttToggled(bool transmitting);
     void driveChanged(int percent);
     void micGainChanged(double gain_db);
     void rfGainChanged(double gain_db);
+    void offsetChanged(int hz);
+    void splitChanged(bool on);
+    void ctcssChanged(float freq);
 
 private slots:
     void onPttToggled(bool checked);
     void onDriveChanged(int value);
     void onMicGainChanged(int value);
     void onRfGainChanged(int value);
+    void onOffsetChanged(int value);
+    void onSplitChanged(int state);
+    void onCtcssChanged(int index);
 
 private:
     void updateDriveLabel();
@@ -77,6 +92,9 @@ private:
     QSlider      *driveSlider;
     QSlider      *micSlider;
     QSlider      *rfSlider;
+    QSpinBox     *offsetSpin;
+    QCheckBox    *splitCheck;
+    QComboBox    *ctcssCombo;
     QLabel       *modeLabel;
     QLabel       *statusLabel;
     QLabel       *driveValueLabel;

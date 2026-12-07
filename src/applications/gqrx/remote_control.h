@@ -89,6 +89,8 @@ public:
     void setPttStatus(bool transmitting);
     void setTxPowerStatus(float power);
     void setMicGainStatus(float gain);
+    void setSplitStatus(bool split);
+    void setTxFreqStatus(qint64 freq);
 
 public slots:
     void setNewFrequency(qint64 freq);
@@ -130,6 +132,8 @@ signals:
     void newPtt(bool transmitting);
     void newTxPower(float power);
     void newMicGain(float gain);
+    void newSplit(bool split);
+    void newTxFreq(qint64 freq);
 
 private slots:
     void acceptConnection();
@@ -168,6 +172,8 @@ private:
     bool        tx_ptt;            /*!< Current PTT state */
     float       tx_power;          /*!< TX power 0.0 to 1.0 */
     float       tx_mic_gain;       /*!< Mic gain 0.0 to 1.0 */
+    bool        tx_split;
+    qint64      tx_freq;
 
     void        setNewRemoteFreq(qint64 freq);
     int         modeStrToInt(QString mode_str);
@@ -187,7 +193,9 @@ private:
     QString     cmd_get_vfo() const;
     QString     cmd_set_vfo(QStringList cmdlist);
     QString     cmd_get_split_vfo() const;
-    QString     cmd_set_split_vfo();
+    QString     cmd_set_split_vfo(QStringList cmdlist);
+    QString     cmd_get_split_freq() const;
+    QString     cmd_set_split_freq(QStringList cmdlist);
     QString     cmd_get_info() const;
     QString     cmd_get_param(QStringList cmdlist);
     QString     cmd_AOS();

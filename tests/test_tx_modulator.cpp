@@ -18,6 +18,7 @@
  * the Free Software Foundation, Inc., 51 Franklin Street,
  * Boston, MA 02110-1301, USA.
  */
+#include <gnuradio/blocks/head.h>
 #include <gnuradio/blocks/vector_sink.h>
 #include <gnuradio/blocks/vector_source.h>
 #include <gnuradio/top_block.h>
@@ -177,9 +178,53 @@ static void test_ssb()
     check(usb_mag > 0.7 && usb_mag < 0.9, "SSB amplitude");
 }
 
+static void test_cw()
+{
+    // Carrier is infinite, so cap output with head.
+    auto source = gr::blocks::vector_source_f::make(make_tone(1000.0, 0.8, 0.25), false);
+    auto modulator = make_tx_modulator(tx_modulator::MODE_CW, AUDIO_RATE, RF_RATE, DEVIATION);
+    auto head = gr::blocks::head::make(sizeof(gr_complex), (size_t)(0.1 * RF_RATE));
+    auto sink = gr::blocks::vector_sink_c::make();
+    gr::top_block_sptr tb = gr::make_top_block("cw test");
+    tb->connect(source, 0, modulator, 0);
+    tb->connect(modulator, 0, head, 0);
+    tb->connect(head, 0, sink, 0);
+    tb->run();
+    const std::vector<gr_complex> out = sink->data();
+    check(!out.empty(), "CW produces output");
+    double sum = 0.0;
+    for (size_t i = 1000; i < 3000 && i < out.size(); i++)
+        sum += (double)std::abs(out[i]);
+    double mean = sum / 2000.0;
+    std::printf("CW: mean=%.3f\n", mean);
+    check(mean > 0.45 && mean < 0.55, "CW carrier level");
+}
+
+static void test_ctcss()
+{
+    auto tone = make_tone(1000.0, 0.8, 0.25);
+    auto plain = run(tx_modulator::MODE_NFM, tone);
+    auto source = gr::blocks::vector_source_f::make(tone, false);
+    auto mod = make_tx_modulator(tx_modulator::MODE_NFM, AUDIO_RATE, RF_RATE, DEVIATION, 88.5);
+    auto sink = gr::blocks::vector_sink_c::make();
+    gr::top_block_sptr tb = gr::make_top_block("ctcss");
+    tb->connect(source, 0, mod, 0);
+    tb->connect(mod, 0, sink, 0);
+    tb->run();
+    const std::vector<gr_complex> with = sink->data();
+    check(!with.empty() && !plain.empty(), "CTCSS produces output");
+    size_t n = std::min(with.size(), plain.size());
+    double diff = 0.0;
+    for (size_t i = 1000; i < 5000 && i < n; i++)
+        diff += std::norm(with[i] - plain[i]);
+    diff /= 4000.0;
+    std::printf("CTCSS diff=%.6f\n", diff);
+    check(diff > 1e-6, "CTCSS tone changes output");
+}
+
 static void test_hardware_rates()
 {
-    const double rates[] = {2304000.0, 2500000.0};
+    const double rates[] = {2304000.0, 2500000.0, 2380952.38};
 
     for (double rate : rates)
     {
@@ -239,11 +284,14 @@ static void test_device_support()
     check(tx_device_support::driver_name("hackrf=0") == "hackrf", "Driver name parsing");
 }
 
+static void test_ctcss();
 int main()
 {
     test_am();
     test_nfm();
     test_ssb();
+    test_cw();
+    test_ctcss();
     test_hardware_rates();
     test_device_support();
 

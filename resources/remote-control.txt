@@ -91,9 +91,13 @@ Supported commands:
  V
     Set 'VFO' (only usable for hamlib compatibility)
  s
-    Get 'Split' mode (only usable for hamlib compatibility)
- S
-    Set 'Split' mode (only usable for hamlib compatibility)
+    Get split TX mode (0 = off, 1 = on with VFOB)
+ S <split> [vfo]
+    Set split TX mode. Returns RPRT -11 when TX is unavailable.
+ i
+    Get TX frequency [Hz] when split is on
+ I <frequency>
+    Set TX frequency [Hz]; enables split. Returns RPRT -11 when TX is unavailable.
  _
     Get version
 

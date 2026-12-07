@@ -80,7 +80,8 @@ MainWindow::MainWindow(const QString& cfgfile, bool edit_conf, QWidget *parent) 
     d_tx_enabled(true),
     d_tx_available(false),
     d_tx_mode_ok(false),
-    d_tx_active(false)
+    d_tx_active(false),
+    d_ptt_busy(false)
 {
     ui->setupUi(this);
     BandPlan::create();
@@ -197,7 +198,9 @@ MainWindow::MainWindow(const QString& cfgfile, bool edit_conf, QWidget *parent) 
     auto *clear_waterfall_shortcut = new QShortcut(Qt::Key_Delete, this);
     QObject::connect(clear_waterfall_shortcut, SIGNAL(activated()), ui->plotter, SLOT(clearWaterfall()));
     // emergency unkey
-    auto *stop_tx_shortcut = new QShortcut(QKeySequence(Qt::Key_Escape), this);
+    auto *stop_tx_shortcut = new QShortcut(QKeySequence(Qt::Key_Escape), this,
+                                           nullptr, nullptr,
+                                           Qt::ApplicationShortcut);
     QObject::connect(stop_tx_shortcut, &QShortcut::activated,
                      this, [this]() { setPtt(false); });
 
@@ -270,6 +273,10 @@ MainWindow::MainWindow(const QString& cfgfile, bool edit_conf, QWidget *parent) 
     connect(uiDockTx, SIGNAL(driveChanged(int)), this, SLOT(setTxDrive(int)));
     connect(uiDockTx, SIGNAL(micGainChanged(double)), this, SLOT(setTxMicGain(double)));
     connect(uiDockTx, SIGNAL(rfGainChanged(double)), this, SLOT(setTxRfGain(double)));
+    connect(uiDockTx, SIGNAL(offsetChanged(int)), this, SLOT(setTxOffset(int)));
+    connect(uiDockTx, SIGNAL(splitChanged(bool)), this, SLOT(setTxSplit(bool)));
+    connect(uiDockTx, SIGNAL(offsetChanged(int)), this, SLOT(setTxOffset(int)));
+    connect(uiDockTx, SIGNAL(splitChanged(bool)), this, SLOT(setTxSplit(bool)));
     connect(actionTransmit, SIGNAL(toggled(bool)), this, SLOT(setPtt(bool)));
     connect(uiDockRxOpt, SIGNAL(rxFreqChanged(qint64)), ui->freqCtrl, SLOT(setFrequency(qint64)));
     connect(uiDockRxOpt, SIGNAL(filterOffsetChanged(qint64)), this, SLOT(setFilterOffset(qint64)));
@@ -389,6 +396,10 @@ MainWindow::MainWindow(const QString& cfgfile, bool edit_conf, QWidget *parent) 
     connect(remote, SIGNAL(newPtt(bool)), this, SLOT(setPtt(bool)));
     connect(remote, SIGNAL(newTxPower(float)), this, SLOT(setTxPowerFromRemote(float)));
     connect(remote, SIGNAL(newMicGain(float)), this, SLOT(setTxMicGainFromRemote(float)));
+    connect(remote, SIGNAL(newSplit(bool)), this, SLOT(setTxSplit(bool)));
+    connect(remote, SIGNAL(newTxFreq(qint64)), this, SLOT(setTxFreq(qint64)));
+    connect(remote, SIGNAL(newSplit(bool)), this, SLOT(setTxSplit(bool)));
+    connect(remote, SIGNAL(newTxFreq(qint64)), this, SLOT(setTxFreq(qint64)));
 
     rds_timer = new QTimer(this);
     connect(rds_timer, SIGNAL(timeout()), this, SLOT(rdsTimeout()));
@@ -1103,7 +1114,10 @@ void MainWindow::setFilterOffset(qint64 freq_hz)
  */
 qint64 MainWindow::currentTxFrequency() const
 {
-    return d_hw_freq + (qint64)rx->get_filter_offset();
+    qint64 freq = d_hw_freq + (qint64)rx->get_filter_offset();
+    if (uiDockTx && uiDockTx->splitOn())
+        freq += (qint64)uiDockTx->txOffsetHz();
+    return freq;
 }
 
 /**
@@ -1130,6 +1144,11 @@ bool MainWindow::txModeForDemod(int demod, tx_modulator::mode &mode, QString &na
         mode = tx_modulator::MODE_USB;
         name = tr("USB");
         return true;
+    case DockRxOpt::MODE_CWL:
+    case DockRxOpt::MODE_CWU:
+        mode = tx_modulator::MODE_CW;
+        name = tr("CW");
+        return true;
     default:
         return false;
     }
@@ -1140,7 +1159,12 @@ bool MainWindow::txModeForDemod(int demod, tx_modulator::mode &mode, QString &na
  */
 void MainWindow::updateTxAvailability()
 {
-    const QString device = m_settings->value("input/device", "").toString();
+    // Live source keeps TX hidden during I/Q playback.
+    std::string live = rx ? rx->get_input_device() : std::string();
+    const QString device = live.empty()
+        ? m_settings->value("input/device", "").toString()
+        : QString::fromStdString(live);
+
     d_tx_enabled = m_settings->value("tx/enabled", true).toBool();
     d_tx_available = d_tx_enabled &&
                      tx_device_support::supports_tx(device.toStdString());
@@ -1214,6 +1238,8 @@ void MainWindow::syncTxUi()
     }
 
     remote->setPttStatus(d_tx_active);
+    remote->setSplitStatus(uiDockTx->splitOn());
+    remote->setTxFreqStatus(currentTxFrequency());
 }
 
 /**
@@ -1221,6 +1247,9 @@ void MainWindow::syncTxUi()
  */
 void MainWindow::setPtt(bool transmitting)
 {
+    if (d_ptt_busy)
+        return;
+
     if (transmitting == d_tx_active)
     {
         syncTxUi();
@@ -1232,6 +1261,7 @@ void MainWindow::setPtt(bool transmitting)
         if (!d_tx_active)
             return;
 
+        d_ptt_busy = true;
         tx->stop();
         d_tx_active = false;
 
@@ -1246,6 +1276,7 @@ void MainWindow::setPtt(bool transmitting)
                                       .arg(e.what()));
         }
 
+        d_ptt_busy = false;
         syncTxUi();
         return;
     }
@@ -1264,16 +1295,42 @@ void MainWindow::setPtt(bool transmitting)
         return;
     }
 
-    rx->release_device();
+    // No TX during file playback.
+    std::string live = rx ? rx->get_input_device() : std::string();
+    if (live.rfind("file=", 0) == 0)
+    {
+        syncTxUi();
+        return;
+    }
+
+    const std::string tx_device = live.empty()
+        ? m_settings->value("input/device", "").toString().toStdString()
+        : live;
+
+    d_ptt_busy = true;
 
     try
     {
-        tx->start(m_settings->value("input/device", "").toString().toStdString(),
+        rx->release_device();
+    }
+    catch (std::exception &e)
+    {
+        qCritical() << "Could not release RX for TX:" << e.what();
+        d_ptt_busy = false;
+        syncTxUi();
+        return;
+    }
+
+    try
+    {
+        tx->start(tx_device,
                   mode,
                   (double)currentTxFrequency(),
                   uiDockTx->rfGain(),
                   uiDockTx->drive() / 100.0f,
-                  uiDockTx->micGain());
+                  uiDockTx->micGain(),
+                  nullptr,
+                  uiDockTx->ctcssFreq());
     }
     catch (std::exception &e)
     {
@@ -1290,10 +1347,12 @@ void MainWindow::setPtt(bool transmitting)
         QMessageBox::warning(this, tr("Transmit"),
                              tr("Could not start transmitting:\n%1").arg(e.what()));
         d_tx_active = false;
+        d_ptt_busy = false;
         syncTxUi();
         return;
     }
 
+    d_ptt_busy = false;
     d_tx_active = true;
 
     double gain_start = 0.0, gain_stop = 0.0, gain_step = 0.0;
@@ -1352,6 +1411,33 @@ void MainWindow::setTxMicGainFromRemote(float gain)
         tx->set_mic_gain((float)gain_db);
 
     remote->setMicGainStatus(gain);
+}
+
+void MainWindow::setTxSplit(bool split)
+{
+    uiDockTx->setSplit(split);
+    remote->setSplitStatus(split);
+    if (d_tx_active)
+        tx->set_frequency((double)currentTxFrequency());
+    remote->setTxFreqStatus(currentTxFrequency());
+}
+
+void MainWindow::setTxFreq(qint64 freq)
+{
+    qint64 base = d_hw_freq + (qint64)rx->get_filter_offset();
+    uiDockTx->setOffsetHz((int)(freq - base));
+    uiDockTx->setSplit(true);
+    remote->setSplitStatus(true);
+    if (d_tx_active)
+        tx->set_frequency((double)currentTxFrequency());
+    remote->setTxFreqStatus(currentTxFrequency());
+}
+
+void MainWindow::setTxOffset(int hz)
+{
+    remote->setTxFreqStatus(currentTxFrequency());
+    if (d_tx_active)
+        tx->set_frequency((double)currentTxFrequency());
 }
 
 /**
@@ -2043,6 +2129,9 @@ void MainWindow::stopIqRecording()
 
 void MainWindow::startIqPlayback(const QString& filename, float samprate, qint64 center_freq)
 {
+    if (d_tx_active)
+        setPtt(false);
+
     if (ui->actionDSP->isChecked())
     {
         // suspend DSP while we reload settings
@@ -2082,11 +2171,15 @@ void MainWindow::startIqPlayback(const QString& filename, float samprate, qint64
     // FIXME: would be nice with good/bad status
     ui->statusBar->showMessage(tr("Playing %1").arg(filename));
 
+    updateTxAvailability();
     on_actionDSP_triggered(true);
 }
 
 void MainWindow::stopIqPlayback()
 {
+    if (d_tx_active)
+        setPtt(false);
+
     if (ui->actionDSP->isChecked())
     {
         // suspend DSP while we reload settings
@@ -2128,6 +2221,8 @@ void MainWindow::stopIqPlayback()
     {
         on_plotter_newDemodFreq(oldCenter, oldOffset);
     }
+
+    updateTxAvailability();
 
     if (ui->actionDSP->isChecked())
     {
@@ -2265,6 +2360,8 @@ void MainWindow::enableFftFill(bool enable)
  */
 void MainWindow::on_actionDSP_triggered(bool checked)
 {
+    ui->actionDSP->setChecked(checked); //for remote control
+
     if (!checked && d_tx_active)
         setPtt(false);
 
@@ -2312,8 +2409,6 @@ void MainWindow::on_actionDSP_triggered(bool checked)
 
         ui->plotter->setRunningState(false);
     }
-
-    ui->actionDSP->setChecked(checked); //for remote control
 
 }
 

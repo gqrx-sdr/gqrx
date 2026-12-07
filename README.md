@@ -71,7 +71,7 @@ Basic transmit support follows the current receive demodulator:
 - LSB and USB use single sideband.
 
 Press the PTT button in the Transmit dock, use `Ctrl+Shift+T`, or use the
-Hamlib `T` command. `Esc` always stops transmitting. The TX drive slider
+Hamlib `T` command. `Esc` stops transmitting while Gqrx is focused. The TX drive slider
 controls the baseband level, the mic gain slider controls the microphone
 input, and the TX gain slider controls the hardware gain stage when the device
 exposes one. A baseband level meter shows the signal that is sent to the SDR;

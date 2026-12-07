@@ -212,7 +212,10 @@ bool receiver::release_device()
         }
 
         if (d_decim >= 2)
+        {
             tb->disconnect(src, 0, input_decim, 0);
+            tb->disconnect(input_decim, 0, iq_swap, 0);
+        }
         else
             tb->disconnect(src, 0, iq_swap, 0);
 
@@ -220,11 +223,22 @@ bool receiver::release_device()
         // Work around GNU Radio bug #3184: make sure the previous device is closed.
         src = osmosdr::source::make("file=" + escape_filename(get_zero_file()) +
                                     ",freq=428e6,rate=96000,repeat=true,throttle=true");
-        tb->connect(src, 0, iq_swap, 0);
-        tb->start();
-        tb->stop();
-        tb->wait();
-        tb->disconnect(src, 0, iq_swap, 0);
+        if (d_decim >= 2)
+        {
+            tb->connect(src, 0, input_decim, 0);
+            tb->start();
+            tb->stop();
+            tb->wait();
+            tb->disconnect(src, 0, input_decim, 0);
+        }
+        else
+        {
+            tb->connect(src, 0, iq_swap, 0);
+            tb->start();
+            tb->stop();
+            tb->wait();
+            tb->disconnect(src, 0, iq_swap, 0);
+        }
 #endif
 
         src.reset();
@@ -259,10 +273,29 @@ void receiver::reacquire_device(bool start)
         src->set_center_freq(d_rf_freq);
 
         if (!d_antenna.empty())
-            src->set_antenna(d_antenna);
+        {
+            try
+            {
+                src->set_antenna(d_antenna);
+            }
+            catch (std::exception &e)
+            {
+                qWarning() << "Antenna" << d_antenna.c_str()
+                           << "not on new device, ignoring";
+            }
+        }
 
         if (d_analog_bw > 0.0)
-            src->set_bandwidth(d_analog_bw);
+        {
+            try
+            {
+                src->set_bandwidth(d_analog_bw);
+            }
+            catch (std::exception &e)
+            {
+                qWarning() << "Analog bandwidth not accepted, ignoring";
+            }
+        }
 
         if (d_freq_corr != 0.0)
             src->set_freq_corr(d_freq_corr);
@@ -274,7 +307,17 @@ void receiver::reacquire_device(bool start)
         else
         {
             for (const auto &gain : d_gain_values)
-                src->set_gain(gain.second, gain.first);
+            {
+                try
+                {
+                    src->set_gain(gain.second, gain.first);
+                }
+                catch (std::exception &e)
+                {
+                    qWarning() << "Gain" << gain.first.c_str()
+                               << "not on new device, ignoring";
+                }
+            }
         }
 
         if (d_iq_balance)
@@ -303,7 +346,7 @@ void receiver::reacquire_device(bool start)
     }
     catch (std::exception &x)
     {
-        d_device_released = false;
+        src.reset();
         qCritical() << "Failed to reacquire RX device:" << x.what();
         throw;
     }
@@ -338,6 +381,11 @@ void receiver::set_input_device(const std::string device)
 
     input_devstr = device;
 
+    // Old gains may not fit the new hardware.
+    d_gain_values.clear();
+    d_antenna.clear();
+    d_analog_bw = 0.0;
+
     // tb->lock() can hang occasionally
     if (d_running)
     {
@@ -345,14 +393,17 @@ void receiver::set_input_device(const std::string device)
         tb->wait();
     }
 
-    if (d_decim >= 2)
+    if (src)
     {
-        tb->disconnect(src, 0, input_decim, 0);
-        tb->disconnect(input_decim, 0, iq_swap, 0);
-    }
-    else
-    {
-        tb->disconnect(src, 0, iq_swap, 0);
+        if (d_decim >= 2)
+        {
+            tb->disconnect(src, 0, input_decim, 0);
+            tb->disconnect(input_decim, 0, iq_swap, 0);
+        }
+        else
+        {
+            tb->disconnect(src, 0, iq_swap, 0);
+        }
     }
 
 #if GNURADIO_VERSION < 0x030802
