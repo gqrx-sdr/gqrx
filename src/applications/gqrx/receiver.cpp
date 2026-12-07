@@ -899,6 +899,11 @@ receiver::status receiver::set_demod(rx_demod demod, bool force)
         rx->set_demod(nbrx::NBRX_DEMOD_AMSYNC);
         break;
 
+    case RX_DEMOD_ISB:
+        connect_all(RX_CHAIN_NBRX);
+        rx->set_demod(nbrx::NBRX_DEMOD_ISB);
+        break;
+
     case RX_DEMOD_NFM:
         connect_all(RX_CHAIN_NBRX);
         rx->set_demod(nbrx::NBRX_DEMOD_FM);

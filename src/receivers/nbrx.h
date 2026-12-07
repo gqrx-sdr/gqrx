@@ -63,7 +63,8 @@ public:
         NBRX_DEMOD_FM   = 2,  /*!< Frequency modulation. */
         NBRX_DEMOD_SSB  = 3,  /*!< Single Side Band. */
         NBRX_DEMOD_AMSYNC = 4, /*!< Amplitude modulation (synchronous demod). */
-        NBRX_DEMOD_NUM  = 5   /*!< Included for convenience. */
+        NBRX_DEMOD_ISB = 5,   /*!< Independent sideband AM stereo. */
+        NBRX_DEMOD_NUM = 6    /*!< Included for convenience. */
     };
 
 public:
@@ -116,6 +117,8 @@ public:
     void set_amsync_pll_bw(float pll_bw);
 
 private:
+    bool has_stereo_output() const;
+
     bool   d_running;          /*!< Whether receiver is running or not. */
     float  d_quad_rate;        /*!< Input sample rate. */
     int    d_audio_rate;       /*!< Audio output rate. */
@@ -134,6 +137,7 @@ private:
     rx_demod_fm_sptr          demod_fm;   /*!< FM demodulator. */
     rx_demod_am_sptr          demod_am;   /*!< AM demodulator. */
     rx_demod_amsync_sptr      demod_amsync;   /*!< AM-Sync demodulator. */
+    rx_demod_amsync_sptr      demod_isb;      /*!< ISB stereo demodulator. */
     resampler_ff_sptr         audio_rr0;  /*!< Audio resampler. */
     resampler_ff_sptr         audio_rr1;  /*!< Audio resampler. */
 

@@ -52,6 +52,7 @@ nbrx::nbrx(float quad_rate, float audio_rate)
     demod_fm = make_rx_demod_fm(PREF_QUAD_RATE, 5000.0, 75.0e-6);
     demod_am = make_rx_demod_am(PREF_QUAD_RATE, true);
     demod_amsync = make_rx_demod_amsync(PREF_QUAD_RATE, true, 0.001);
+    demod_isb = make_rx_demod_amsync(PREF_QUAD_RATE, true, 0.001, true);
 
     // Width of rx_filter can be adjusted at run time, so the input buffer (the
     // output buffer of nb) needs to be large enough for the longest history
@@ -189,15 +190,18 @@ void nbrx::set_agc_manual_gain(int gain)
     agc->set_manual_gain(gain);
 }
 
+bool nbrx::has_stereo_output() const
+{
+    return d_demod == NBRX_DEMOD_NONE || d_demod == NBRX_DEMOD_ISB;
+}
+
 void nbrx::set_demod(int rx_demod)
 {
-    nbrx_demod current_demod = d_demod;
-
     /* check if new demodulator selection is valid */
     if ((rx_demod < NBRX_DEMOD_NONE) || (rx_demod >= NBRX_DEMOD_NUM))
         return;
 
-    if (rx_demod == current_demod) {
+    if (rx_demod == d_demod) {
         /* nothing to do */
         return;
     }
@@ -205,7 +209,7 @@ void nbrx::set_demod(int rx_demod)
     disconnect(agc, 0, demod, 0);
     if (audio_rr0)
     {
-        if (current_demod == NBRX_DEMOD_NONE)
+        if (has_stereo_output())
         {
             disconnect(demod, 0, audio_rr0, 0);
             disconnect(demod, 1, audio_rr1, 0);
@@ -223,7 +227,7 @@ void nbrx::set_demod(int rx_demod)
     }
     else
     {
-        if (current_demod == NBRX_DEMOD_NONE)
+        if (has_stereo_output())
         {
             disconnect(demod, 0, self(), 0);
             disconnect(demod, 1, self(), 1);
@@ -257,6 +261,11 @@ void nbrx::set_demod(int rx_demod)
         demod = demod_amsync;
         break;
 
+    case NBRX_DEMOD_ISB:
+        d_demod = NBRX_DEMOD_ISB;
+        demod = demod_isb;
+        break;
+
     case NBRX_DEMOD_FM:
     default:
         d_demod = NBRX_DEMOD_FM;
@@ -267,7 +276,7 @@ void nbrx::set_demod(int rx_demod)
     connect(agc, 0, demod, 0);
     if (audio_rr0)
     {
-        if (d_demod == NBRX_DEMOD_NONE)
+        if (has_stereo_output())
         {
             connect(demod, 0, audio_rr0, 0);
             connect(demod, 1, audio_rr1, 0);
@@ -285,7 +294,7 @@ void nbrx::set_demod(int rx_demod)
     }
     else
     {
-        if (d_demod == NBRX_DEMOD_NONE)
+        if (has_stereo_output())
         {
             connect(demod, 0, self(), 0);
             connect(demod, 1, self(), 1);
@@ -316,9 +325,11 @@ void nbrx::set_am_dcr(bool enabled)
 void nbrx::set_amsync_dcr(bool enabled)
 {
     demod_amsync->set_dcr(enabled);
+    demod_isb->set_dcr(enabled);
 }
 
 void nbrx::set_amsync_pll_bw(float pll_bw)
 {
     demod_amsync->set_pll_bw(pll_bw);
+    demod_isb->set_pll_bw(pll_bw);
 }

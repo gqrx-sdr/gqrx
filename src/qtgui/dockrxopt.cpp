@@ -60,7 +60,8 @@ static const int filter_preset_table[DockRxOpt::MODE_LAST][3][2] =
     {{ -10000,  10000}, { -5000,  5000}, { -2500,  2500}},  // MODE_NFM
     {{-100000, 100000}, {-80000, 80000}, {-60000, 60000}},  // MODE_WFM_MONO
     {{-100000, 100000}, {-80000, 80000}, {-60000, 60000}},  // MODE_WFM_STEREO
-    {{-100000, 100000}, {-80000, 80000}, {-60000, 60000}}   // MODE_WFM_STEREO_OIRT
+    {{-100000, 100000}, {-80000, 80000}, {-60000, 60000}},  // MODE_WFM_STEREO_OIRT
+    {{ -10000,  10000}, { -5000,  5000}, { -2500,  2500}}   // MODE_ISB
 };
 
 DockRxOpt::DockRxOpt(qint64 filterOffsetRange, QWidget *parent) :
@@ -86,8 +87,11 @@ DockRxOpt::DockRxOpt(qint64 filterOffsetRange, QWidget *parent) :
         ModulationStrings.append("WFM (mono)");
         ModulationStrings.append("WFM (stereo)");
         ModulationStrings.append("WFM (oirt)");
+        ModulationStrings.append("AM (ISB stereo)");
     }
     ui->modeSelector->addItems(ModulationStrings);
+    ui->modeSelector->setItemData(MODE_ISB, tr("Lower sideband on the left, upper sideband on the right"),
+                                  Qt::ToolTipRole);
 
     ui->filterFreq->setup(7, -filterOffsetRange/2, filterOffsetRange/2, 1,
                           FCTL_UNIT_KHZ);
@@ -663,7 +667,7 @@ void DockRxOpt::updateDemodOptPage(int demod)
         demodOpt->setCurrentPage(CDemodOptions::PAGE_AM_OPT);
     else if (demod == MODE_CWL || demod == MODE_CWU)
         demodOpt->setCurrentPage(CDemodOptions::PAGE_CW_OPT);
-    else if (demod == MODE_AM_SYNC)
+    else if (demod == MODE_AM_SYNC || demod == MODE_ISB)
         demodOpt->setCurrentPage(CDemodOptions::PAGE_AMSYNC_OPT);
     else
         demodOpt->setCurrentPage(CDemodOptions::PAGE_NO_OPT);
