@@ -33,6 +33,7 @@ add_source_files(SRCS_LIST
 	rx_agc_xx.h
 	rx_demod_am.cpp
 	rx_demod_am.h
+	rx_demod_cquam.cpp
 	rx_demod_fm.cpp
 	rx_demod_fm.h
 	rx_fft.cpp

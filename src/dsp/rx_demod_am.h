@@ -50,6 +50,9 @@ typedef std::shared_ptr<rx_demod_amsync> rx_demod_amsync_sptr;
  */
 rx_demod_am_sptr make_rx_demod_am(float quad_rate, bool dcr=true);
 
+/*! \brief Decode C-QUAM to left and right audio at the input sample rate. */
+gr::basic_block_sptr make_rx_demod_cquam(float sample_rate);
+
 /*! \brief AM demodulator.
  *  \ingroup DSP
  *
@@ -86,10 +89,12 @@ private:
  *  \param quad_rate The input sample rate.
  *  \param dcr Enable DCR
  *  \param pll_bw The new PLL BW.
+ *  \param isb Output independent sidebands (left LSB, right USB).
  *
  * This is effectively the public constructor.
  */
-rx_demod_amsync_sptr make_rx_demod_amsync(float quad_rate, bool dcr=true, float pll_bw=0.001);
+rx_demod_amsync_sptr make_rx_demod_amsync(float quad_rate, bool dcr=true,
+                                         float pll_bw=0.001, bool isb=false);
 
 
 /*! \brief Synchronous AM demodulator.
@@ -105,25 +110,21 @@ class rx_demod_amsync : public gr::hier_block2
 {
 
 public:
-    rx_demod_amsync(float quad_rate, bool dcr=true, float pll_bw=0.001); // FIXME: could be private
+    rx_demod_amsync(float quad_rate, bool dcr=true, float pll_bw=0.001, bool isb=false);
     ~rx_demod_amsync();
 
     void set_dcr(bool dcr);
     void set_pll_bw(float pll_bw);
 
 private:
-    /* GR blocks */
-    gr::analog::pll_carriertracking_cc::sptr d_demod1;
-    gr::blocks::complex_to_real::sptr d_demod2;
-    gr::filter::iir_filter_ffd::sptr    d_dcr;    /*! DC removal (IIR high pass). */
+    struct audio_channel {
+        gr::blocks::complex_to_real::sptr audio;
+        gr::filter::iir_filter_ffd::sptr dcr;
+    };
 
-    /* other parameters */
-    bool   d_dcr_enabled;   /*! DC removal flag. */
-
-    /* IIR DC-removal filter taps */
-    std::vector<double> d_fftaps;   /*! Feed forward taps. */
-    std::vector<double> d_fbtaps;   /*! Feed back taps. */
-
+    gr::analog::pll_carriertracking_cc::sptr d_pll;
+    std::vector<audio_channel> d_channels;
+    bool d_dcr_enabled;
 };
 
 #endif // RX_DEMOD_AM_H

@@ -1227,11 +1227,20 @@ void MainWindow::selectDemod(int mode_idx)
         break;
 
     case DockRxOpt::MODE_AM_SYNC:
-        rx->set_demod(receiver::RX_DEMOD_AMSYNC);
+    case DockRxOpt::MODE_ISB:
+        rx->set_demod(mode_idx == DockRxOpt::MODE_ISB ? receiver::RX_DEMOD_ISB
+                                                      : receiver::RX_DEMOD_AMSYNC);
         rx->set_amsync_dcr(uiDockRxOpt->currentAmsyncDcr());
         rx->set_amsync_pll_bw(uiDockRxOpt->currentAmsyncPll());
         ui->plotter->setDemodRanges(-40000, -200, 200, 40000, true);
         uiDockAudio->setFftRange(0,6000);
+        click_res = 100;
+        break;
+
+    case DockRxOpt::MODE_CQUAM:
+        rx->set_demod(receiver::RX_DEMOD_CQUAM);
+        ui->plotter->setDemodRanges(-40000, -50, 50, 40000, false);
+        uiDockAudio->setFftRange(0,10000);
         click_res = 100;
         break;
 
