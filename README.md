@@ -14,6 +14,11 @@ Gqrx can operate as an AM/FM/SSB receiver with audio output or as an FFT-only
 instrument. There are also various hooks for interacting with external
 applications using network sockets.
 
+Gqrx also has optional, basic transmit support for SDRs with a TX channel
+(USRP, HackRF One, PlutoSDR, LimeSDR and bladeRF). It is only offered for
+devices known to transmit, and it can be disabled completely in the I/O device
+configuration.
+
 ![Screenshot of the main Gqrx window](resources/screenshots/gqrx-main.png)
 
 
@@ -54,6 +59,31 @@ load a configuration from the GUI or using the `-c` command line argument. See
 
 Tutorials and howtos are being written and published on the website
 https://gqrx.dk/
+
+
+Transmit
+--------
+
+Basic transmit support follows the current receive demodulator:
+
+- AM and AM-sync use AM with a 100% modulation depth.
+- NFM uses narrowband FM with a 5 kHz maximum deviation.
+- LSB and USB use single sideband.
+
+Press the PTT button in the Transmit dock, use `Ctrl+Shift+T`, or use the
+Hamlib `T` command. `Esc` always stops transmitting. The TX drive slider
+controls the baseband level, the mic gain slider controls the microphone
+input, and the TX gain slider controls the hardware gain stage when the device
+exposes one. A baseband level meter shows the signal that is sent to the SDR;
+forward power, ALC and SWR are not exposed by gr-osmosdr for these devices.
+
+While transmitting, the receive device is closed and the spectrum display
+freezes. This half-duplex behaviour is required by devices such as the HackRF
+One and avoids audio and RF feedback on full-duplex devices. The RX device and
+all of its settings are restored when PTT is released.
+
+Transmitting may require a licence, suitable harmonic filtering and a dummy
+load or antenna. Verify your local regulations before using Gqrx to transmit.
 
 
 Known problems

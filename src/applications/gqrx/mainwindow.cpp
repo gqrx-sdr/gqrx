@@ -21,6 +21,8 @@
  * the Free Software Foundation, Inc., 51 Franklin Street,
  * Boston, MA 02110-1301, USA.
  */
+#include <algorithm>
+#include <cmath>
 #include <string>
 #include <vector>
 #include <volk/volk.h>
@@ -39,6 +41,7 @@
 #include <QPushButton>
 #include <QResource>
 #include <QShortcut>
+#include <QSignalBlocker>
 #include <QString>
 #include <QTextBrowser>
 #include <QTextCursor>
@@ -57,6 +60,7 @@
 
 /* DSP */
 #include "receiver.h"
+#include "tx_device_support.h"
 #include "remote_control_settings.h"
 
 #include "qtgui/bookmarkstaglist.h"
@@ -72,7 +76,11 @@ MainWindow::MainWindow(const QString& cfgfile, bool edit_conf, QWidget *parent) 
     d_fftWindowType(0),
     d_fftNormalizeEnergy(false),
     d_have_audio(true),
-    dec_afsk1200(nullptr)
+    dec_afsk1200(nullptr),
+    d_tx_enabled(true),
+    d_tx_available(false),
+    d_tx_mode_ok(false),
+    d_tx_active(false)
 {
     ui->setupUi(this);
     BandPlan::create();
@@ -114,8 +122,19 @@ MainWindow::MainWindow(const QString& cfgfile, bool edit_conf, QWidget *parent) 
     rx = new receiver("", "", 1);
     rx->set_rf_freq(144500000.0);
 
+    /* create transmitter object */
+    tx = new transmitter();
+
     // remote controller
     remote = new RemoteControl();
+
+    /* transmit action (toolbar and keyboard shortcut) */
+    actionTransmit = new QAction(tr("Transmit"), this);
+    actionTransmit->setObjectName("actionTransmit");
+    actionTransmit->setCheckable(true);
+    actionTransmit->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_T));
+    actionTransmit->setToolTip(tr("Start or stop transmitting (Ctrl+Shift+T)"));
+    ui->mainToolBar->addAction(actionTransmit);
 
     /* meter timer */
     meter_timer = new QTimer(this);
@@ -150,6 +169,7 @@ MainWindow::MainWindow(const QString& cfgfile, bool edit_conf, QWidget *parent) 
     uiDockAudio = new DockAudio();
     uiDockInputCtl = new DockInputCtl();
     uiDockFft = new DockFft();
+    uiDockTx = new DockTx();
     BandPlan::Get().setConfigDir(m_cfg_dir);
     Bookmarks::Get().setConfigDir(m_cfg_dir);
     BandPlan::Get().load();
@@ -176,6 +196,10 @@ MainWindow::MainWindow(const QString& cfgfile, bool edit_conf, QWidget *parent) 
     // clear waterfall
     auto *clear_waterfall_shortcut = new QShortcut(Qt::Key_Delete, this);
     QObject::connect(clear_waterfall_shortcut, SIGNAL(activated()), ui->plotter, SLOT(clearWaterfall()));
+    // emergency unkey
+    auto *stop_tx_shortcut = new QShortcut(QKeySequence(Qt::Key_Escape), this);
+    QObject::connect(stop_tx_shortcut, &QShortcut::activated,
+                     this, [this]() { setPtt(false); });
 
     setCorner(Qt::TopLeftCorner, Qt::LeftDockWidgetArea);
     setCorner(Qt::TopRightCorner, Qt::RightDockWidgetArea);
@@ -188,9 +212,11 @@ MainWindow::MainWindow(const QString& cfgfile, bool edit_conf, QWidget *parent) 
        docked to the mainwindow.
     */
     addDockWidget(Qt::RightDockWidgetArea, uiDockInputCtl);
+    addDockWidget(Qt::RightDockWidgetArea, uiDockTx);
     addDockWidget(Qt::RightDockWidgetArea, uiDockRxOpt);
     addDockWidget(Qt::RightDockWidgetArea, uiDockFft);
-    tabifyDockWidget(uiDockInputCtl, uiDockRxOpt);
+    tabifyDockWidget(uiDockInputCtl, uiDockTx);
+    tabifyDockWidget(uiDockTx, uiDockRxOpt);
     tabifyDockWidget(uiDockRxOpt, uiDockFft);
     uiDockRxOpt->raise();
 
@@ -204,11 +230,14 @@ MainWindow::MainWindow(const QString& cfgfile, bool edit_conf, QWidget *parent) 
     /* hide docks that we don't want to show initially */
     uiDockBookmarks->hide();
     uiDockRDS->hide();
+    uiDockTx->hide();
+    actionTransmit->setVisible(false);
 
     /* Add dock widget actions to View menu. By doing it this way all signal/slot
        connections will be established automagially.
     */
     ui->menu_View->addAction(uiDockInputCtl->toggleViewAction());
+    ui->menu_View->addAction(uiDockTx->toggleViewAction());
     ui->menu_View->addAction(uiDockRxOpt->toggleViewAction());
     ui->menu_View->addAction(uiDockRDS->toggleViewAction());
     ui->menu_View->addAction(uiDockAudio->toggleViewAction());
@@ -237,6 +266,11 @@ MainWindow::MainWindow(const QString& cfgfile, bool edit_conf, QWidget *parent) 
     connect(uiDockInputCtl, SIGNAL(antennaSelected(QString)), this, SLOT(setAntenna(QString)));
     connect(uiDockInputCtl, SIGNAL(freqCtrlResetChanged(bool)), this, SLOT(setFreqCtrlReset(bool)));
     connect(uiDockInputCtl, SIGNAL(invertScrollingChanged(bool)), this, SLOT(setInvertScrolling(bool)));
+    connect(uiDockTx, SIGNAL(pttToggled(bool)), this, SLOT(setPtt(bool)));
+    connect(uiDockTx, SIGNAL(driveChanged(int)), this, SLOT(setTxDrive(int)));
+    connect(uiDockTx, SIGNAL(micGainChanged(double)), this, SLOT(setTxMicGain(double)));
+    connect(uiDockTx, SIGNAL(rfGainChanged(double)), this, SLOT(setTxRfGain(double)));
+    connect(actionTransmit, SIGNAL(toggled(bool)), this, SLOT(setPtt(bool)));
     connect(uiDockRxOpt, SIGNAL(rxFreqChanged(qint64)), ui->freqCtrl, SLOT(setFrequency(qint64)));
     connect(uiDockRxOpt, SIGNAL(filterOffsetChanged(qint64)), this, SLOT(setFilterOffset(qint64)));
     connect(uiDockRxOpt, SIGNAL(filterOffsetChanged(qint64)), remote, SLOT(setFilterOffset(qint64)));
@@ -352,6 +386,9 @@ MainWindow::MainWindow(const QString& cfgfile, bool edit_conf, QWidget *parent) 
     connect(uiDockRDS, SIGNAL(radiotextChanged(QString)), remote, SLOT(setRdsRadiotext(QString)));
     connect(remote, SIGNAL(newAudioMuted(bool)), uiDockAudio, SLOT(setAudioMuted(bool)));
     connect(uiDockAudio, SIGNAL(audioMuted(bool)), remote, SLOT(setAudioMuted(bool)));
+    connect(remote, SIGNAL(newPtt(bool)), this, SLOT(setPtt(bool)));
+    connect(remote, SIGNAL(newTxPower(float)), this, SLOT(setTxPowerFromRemote(float)));
+    connect(remote, SIGNAL(newMicGain(float)), this, SLOT(setTxMicGainFromRemote(float)));
 
     rds_timer = new QTimer(this);
     connect(rds_timer, SIGNAL(timeout()), this, SLOT(rdsTimeout()));
@@ -401,6 +438,9 @@ MainWindow::MainWindow(const QString& cfgfile, bool edit_conf, QWidget *parent) 
 
 MainWindow::~MainWindow()
 {
+    if (d_tx_active)
+        setPtt(false);
+
     on_actionDSP_triggered(false);
 
     /* stop and delete timers */
@@ -447,7 +487,9 @@ MainWindow::~MainWindow()
     delete uiDockBookmarks;
     delete uiDockFft;
     delete uiDockInputCtl;
+    delete uiDockTx;
     delete uiDockRDS;
+    delete tx;
     delete rx;
     delete remote;
     delete qsvg_dummy;
@@ -480,6 +522,9 @@ bool MainWindow::loadConfig(const QString& cfgfile, bool check_crash,
     bool        skip_loading_cfg = false;
 
     qDebug() << "Loading configuration from:" << cfgfile;
+
+    if (d_tx_active)
+        setPtt(false);
 
     if (m_settings)
     {
@@ -667,6 +712,7 @@ bool MainWindow::loadConfig(const QString& cfgfile, bool check_crash,
     uiDockRxOpt->readSettings(m_settings);
     uiDockFft->readSettings(m_settings);
     uiDockAudio->readSettings(m_settings);
+    uiDockTx->readSettings(m_settings);
     dxc_options->readSettings(m_settings);
 
     {
@@ -704,6 +750,8 @@ bool MainWindow::loadConfig(const QString& cfgfile, bool check_crash,
     }
 
     iq_tool->readSettings(m_settings);
+
+    updateTxAvailability();
 
     /*
      * Initialization the remote control at the end.
@@ -793,6 +841,7 @@ void MainWindow::storeSession()
         uiDockRxOpt->saveSettings(m_settings);
         uiDockFft->saveSettings(m_settings);
         uiDockAudio->saveSettings(m_settings);
+        uiDockTx->saveSettings(m_settings);
 
         remote->saveSettings(m_settings);
         iq_tool->saveSettings(m_settings);
@@ -918,6 +967,9 @@ void MainWindow::setNewFrequency(qint64 rx_freq)
     uiDockRxOpt->setHwFreq(d_hw_freq);
     ui->freqCtrl->setFrequency(rx_freq);
     uiDockBookmarks->setNewFrequency(rx_freq);
+
+    if (d_tx_active)
+        tx->set_frequency((double)currentTxFrequency());
 }
 
 // Update delta and center (of marker span) when markers are updated
@@ -1025,6 +1077,9 @@ void MainWindow::setAntenna(const QString& antenna)
  */
 void MainWindow::setFilterOffset(qint64 freq_hz)
 {
+    if (d_tx_active)
+        setPtt(false);
+
     rx->set_filter_offset((double) freq_hz);
     ui->plotter->setFilterOffset(freq_hz);
 
@@ -1036,6 +1091,267 @@ void MainWindow::setFilterOffset(qint64 freq_hz)
     if (rx->is_rds_decoder_active()) {
         rx->reset_rds_parser();
     }
+
+    updateTxMode();
+}
+
+/**
+ * @brief Get the current receive frequency in hardware coordinates.
+ *
+ * The transmit frequency follows the tuned receive frequency. The LNB LO is
+ * deliberately not included because an LNB is a receive-only converter.
+ */
+qint64 MainWindow::currentTxFrequency() const
+{
+    return d_hw_freq + (qint64)rx->get_filter_offset();
+}
+
+/**
+ * @brief Map an RX demodulator mode to a TX modulation mode.
+ */
+bool MainWindow::txModeForDemod(int demod, tx_modulator::mode &mode, QString &name) const
+{
+    switch (demod)
+    {
+    case DockRxOpt::MODE_AM:
+    case DockRxOpt::MODE_AM_SYNC:
+        mode = tx_modulator::MODE_AM;
+        name = tr("AM");
+        return true;
+    case DockRxOpt::MODE_NFM:
+        mode = tx_modulator::MODE_NFM;
+        name = tr("NFM");
+        return true;
+    case DockRxOpt::MODE_LSB:
+        mode = tx_modulator::MODE_LSB;
+        name = tr("LSB");
+        return true;
+    case DockRxOpt::MODE_USB:
+        mode = tx_modulator::MODE_USB;
+        name = tr("USB");
+        return true;
+    default:
+        return false;
+    }
+}
+
+/**
+ * @brief Show or hide the TX controls depending on device and configuration.
+ */
+void MainWindow::updateTxAvailability()
+{
+    const QString device = m_settings->value("input/device", "").toString();
+    d_tx_enabled = m_settings->value("tx/enabled", true).toBool();
+    d_tx_available = d_tx_enabled &&
+                     tx_device_support::supports_tx(device.toStdString());
+
+    if (!d_tx_available && d_tx_active)
+        setPtt(false);
+
+    uiDockTx->setVisible(d_tx_available);
+    uiDockTx->toggleViewAction()->setVisible(d_tx_available);
+    actionTransmit->setVisible(d_tx_available);
+
+    remote->setTxPowerStatus(uiDockTx->drive() / 100.0f);
+    remote->setMicGainStatus((float)((uiDockTx->micGain() + 20.0) / 40.0));
+
+    updateTxMode();
+}
+
+/**
+ * @brief Update the TX mode label and PTT availability for the current RX mode.
+ */
+void MainWindow::updateTxMode()
+{
+    tx_modulator::mode mode;
+    QString name;
+    d_tx_mode_ok = d_tx_available &&
+                   txModeForDemod(uiDockRxOpt->currentDemod(), mode, name);
+
+    uiDockTx->setModeName(d_tx_mode_ok ? name : tr("--"));
+    uiDockTx->setPttEnabled(d_tx_active || d_tx_mode_ok);
+
+    if (!d_tx_active)
+    {
+        if (!d_tx_enabled)
+            uiDockTx->setStatus(tr("TX disabled in I/O settings"));
+        else if (!d_tx_available)
+            uiDockTx->setStatus(tr("TX not supported by this device"));
+        else if (!d_tx_mode_ok)
+            uiDockTx->setStatus(tr("TX not available for this mode"));
+        else
+            uiDockTx->setStatus(tr("Ready"));
+    }
+
+    remote->setTxAvailable(d_tx_mode_ok || d_tx_active);
+}
+
+/**
+ * @brief Synchronize the TX widgets with the transmitter state.
+ */
+void MainWindow::syncTxUi()
+{
+    {
+        QSignalBlocker block(actionTransmit);
+        actionTransmit->setChecked(d_tx_active);
+    }
+
+    uiDockTx->setPtt(d_tx_active);
+
+    if (d_tx_active)
+    {
+        tx_modulator::mode mode;
+        QString name;
+        if (txModeForDemod(uiDockRxOpt->currentDemod(), mode, name))
+            uiDockTx->setModeName(name);
+
+        uiDockTx->setStatus(tr("Transmitting"));
+        uiDockTx->setPttEnabled(true);
+    }
+    else
+    {
+        updateTxMode();
+    }
+
+    remote->setPttStatus(d_tx_active);
+}
+
+/**
+ * @brief Start or stop transmitting.
+ */
+void MainWindow::setPtt(bool transmitting)
+{
+    if (transmitting == d_tx_active)
+    {
+        syncTxUi();
+        return;
+    }
+
+    if (!transmitting)
+    {
+        if (!d_tx_active)
+            return;
+
+        tx->stop();
+        d_tx_active = false;
+
+        try
+        {
+            rx->reacquire_device(ui->actionDSP->isChecked());
+        }
+        catch (std::exception &e)
+        {
+            QMessageBox::critical(this, tr("Transmit"),
+                                  tr("The receiver could not be restored:\n%1")
+                                      .arg(e.what()));
+        }
+
+        syncTxUi();
+        return;
+    }
+
+    if (!d_tx_available)
+    {
+        syncTxUi();
+        return;
+    }
+
+    tx_modulator::mode mode;
+    QString name;
+    if (!txModeForDemod(uiDockRxOpt->currentDemod(), mode, name))
+    {
+        syncTxUi();
+        return;
+    }
+
+    rx->release_device();
+
+    try
+    {
+        tx->start(m_settings->value("input/device", "").toString().toStdString(),
+                  mode,
+                  (double)currentTxFrequency(),
+                  uiDockTx->rfGain(),
+                  uiDockTx->drive() / 100.0f,
+                  uiDockTx->micGain());
+    }
+    catch (std::exception &e)
+    {
+        tx->stop();
+        try
+        {
+            rx->reacquire_device(ui->actionDSP->isChecked());
+        }
+        catch (std::exception &rx_error)
+        {
+            qCritical() << "Failed to restore RX after TX failure:" << rx_error.what();
+        }
+
+        QMessageBox::warning(this, tr("Transmit"),
+                             tr("Could not start transmitting:\n%1").arg(e.what()));
+        d_tx_active = false;
+        syncTxUi();
+        return;
+    }
+
+    d_tx_active = true;
+
+    double gain_start = 0.0, gain_stop = 0.0, gain_step = 0.0;
+    if (tx->get_rf_gain_range(&gain_start, &gain_stop, &gain_step))
+    {
+        uiDockTx->setRfGainRange(gain_start, gain_stop, gain_step);
+        uiDockTx->setRfGain(tx->get_rf_gain());
+    }
+
+    syncTxUi();
+}
+
+void MainWindow::setTxDrive(int percent)
+{
+    if (d_tx_active)
+        tx->set_drive(percent / 100.0f);
+
+    remote->setTxPowerStatus(percent / 100.0f);
+}
+
+void MainWindow::setTxMicGain(double gain_db)
+{
+    if (d_tx_active)
+        tx->set_mic_gain((float)gain_db);
+
+    remote->setMicGainStatus((float)((gain_db + 20.0) / 40.0));
+}
+
+void MainWindow::setTxRfGain(double gain_db)
+{
+    if (d_tx_active)
+        tx->set_rf_gain(gain_db);
+}
+
+void MainWindow::setTxPowerFromRemote(float power)
+{
+    power = std::max(0.0f, std::min(1.0f, power));
+    int percent = (int)std::round(power * 100.0f);
+
+    uiDockTx->setDriveValue(percent);
+
+    if (d_tx_active)
+        tx->set_drive(percent / 100.0f);
+
+    remote->setTxPowerStatus(percent / 100.0f);
+}
+
+void MainWindow::setTxMicGainFromRemote(float gain)
+{
+    gain = std::max(0.0f, std::min(1.0f, gain));
+    double gain_db = -20.0 + 40.0 * (double)gain;
+
+    uiDockTx->setMicGainValue(gain_db);
+
+    if (d_tx_active)
+        tx->set_mic_gain((float)gain_db);
+
+    remote->setMicGainStatus(gain);
 }
 
 /**
@@ -1083,6 +1399,9 @@ void MainWindow::setIqSwap(bool reversed)
 /** Enable/disable automatic DC removal. */
 void MainWindow::setDcCancel(bool enabled)
 {
+    if (d_tx_active)
+        setPtt(false);
+
     rx->set_dc_cancel(enabled);
 }
 
@@ -1176,6 +1495,9 @@ void MainWindow::selectDemod(int mode_idx)
     int     filter_preset = uiDockRxOpt->currentFilter();
     int     flo=0, fhi=0, click_res=100;
     bool    rds_enabled;
+
+    if (d_tx_active)
+        setPtt(false);
 
     // validate mode_idx
     if (mode_idx < DockRxOpt::MODE_OFF || mode_idx >= DockRxOpt::MODE_LAST)
@@ -1319,6 +1641,7 @@ void MainWindow::selectDemod(int mode_idx)
     d_have_audio = (mode_idx != DockRxOpt::MODE_OFF);
 
     uiDockRxOpt->setCurrentDemod(mode_idx);
+    updateTxMode();
 }
 
 
@@ -1475,6 +1798,9 @@ void MainWindow::meterTimeout()
     level = rx->get_signal_pwr();
     ui->sMeter->setLevel(level);
     remote->setSignalLevel(level);
+
+    if (d_tx_active)
+        uiDockTx->setLevel(tx->get_level_dbfs());
 }
 
 /** Baseband FFT plot timeout. */
@@ -1939,6 +2265,9 @@ void MainWindow::enableFftFill(bool enable)
  */
 void MainWindow::on_actionDSP_triggered(bool checked)
 {
+    if (!checked && d_tx_active)
+        setPtt(false);
+
     remote->setReceiverStatus(checked);
 
     if (checked)
@@ -1999,6 +2328,9 @@ void MainWindow::on_actionDSP_triggered(bool checked)
 int MainWindow::on_actionIoConfig_triggered()
 {
     qDebug() << "Configure I/O devices.";
+
+    if (d_tx_active)
+        setPtt(false);
 
     auto *ioconf = new CIoConfig(m_settings, devList);
     auto confres = ioconf->exec();

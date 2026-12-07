@@ -20,6 +20,7 @@
  * the Free Software Foundation, Inc., 51 Franklin Street,
  * Boston, MA 02110-1301, USA.
  */
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
@@ -54,6 +55,10 @@ RemoteControl::RemoteControl(QObject *parent) :
     receiver_running = false;
     hamlib_compatible = false;
     is_audio_muted = false;
+    tx_available = false;
+    tx_ptt = false;
+    tx_power = 0.5f;
+    tx_mic_gain = 0.5f;
 
     rc_port = DEFAULT_RC_PORT;
     rc_allowed_hosts.append(DEFAULT_RC_ALLOWED_HOSTS);
@@ -236,6 +241,10 @@ void RemoteControl::startRead()
             answer = cmd_get_func(cmdlist);
         else if (cmd == "U")
             answer = cmd_set_func(cmdlist);
+        else if (cmd == "t" || cmd == "\\get_ptt")
+            answer = cmd_get_ptt();
+        else if (cmd == "T" || cmd == "\\set_ptt")
+            answer = cmd_set_ptt(cmdlist);
         else if (cmd == "v")
             answer = cmd_get_vfo();
         else if (cmd == "V")
@@ -414,6 +423,30 @@ void RemoteControl::setReceiverStatus(bool enabled)
 void RemoteControl::setGainStages(gain_list_t &gain_list)
 {
     gains = gain_list;
+}
+
+/*! \brief Set TX availability (from mainwindow). */
+void RemoteControl::setTxAvailable(bool available)
+{
+    tx_available = available;
+}
+
+/*! \brief Set PTT status (from mainwindow). */
+void RemoteControl::setPttStatus(bool transmitting)
+{
+    tx_ptt = transmitting;
+}
+
+/*! \brief Set TX power status (from mainwindow). */
+void RemoteControl::setTxPowerStatus(float power)
+{
+    tx_power = std::max(0.0f, std::min(1.0f, power));
+}
+
+/*! \brief Set mic gain status (from mainwindow). */
+void RemoteControl::setMicGainStatus(float gain)
+{
+    tx_mic_gain = std::max(0.0f, std::min(1.0f, gain));
 }
 
 /*! \brief Set value for a specific gain setting (from DockInputCtl). */
@@ -675,6 +708,8 @@ QString RemoteControl::cmd_get_level(QStringList cmdlist)
         QStringList names;
         for(auto &g : gains)
             names.push_back(QString("%1_GAIN").arg(QString::fromStdString(g.name)));
+        if (tx_available)
+            names.push_back("RFPOWER MICGAIN");
         answer = QString("SQL STRENGTH AF %1\n").arg(names.join(" "));
     }
     else if (lvl.compare("STRENGTH", Qt::CaseInsensitive) == 0 || lvl.isEmpty())
@@ -688,6 +723,16 @@ QString RemoteControl::cmd_get_level(QStringList cmdlist)
     else if (lvl.compare("AF", Qt::CaseInsensitive) == 0)
     {
         answer = QString("%1\n").arg((double)audio_gain, 0, 'f', 1);
+    }
+    else if (lvl.compare("RFPOWER", Qt::CaseInsensitive) == 0)
+    {
+        answer = tx_available ? QString("%1\n").arg((double)tx_power, 0, 'f', 6)
+                              : QString("RPRT -11\n");
+    }
+    else if (lvl.compare("MICGAIN", Qt::CaseInsensitive) == 0)
+    {
+        answer = tx_available ? QString("%1\n").arg((double)tx_mic_gain, 0, 'f', 6)
+                              : QString("RPRT -11\n");
     }
     else if (lvl.endsWith("_GAIN"))
     {
@@ -721,6 +766,8 @@ QString RemoteControl::cmd_set_level(QStringList cmdlist)
         QStringList names;
         for(auto &g : gains)
             names.push_back(QString("%1_GAIN").arg(QString::fromStdString(g.name)));
+        if (tx_available)
+            names.push_back("RFPOWER MICGAIN");
         answer = QString("SQL AF %1\n").arg(names.join(" "));
     }
     else if (lvl.compare("SQL", Qt::CaseInsensitive) == 0)
@@ -747,6 +794,44 @@ QString RemoteControl::cmd_set_level(QStringList cmdlist)
             answer = QString("RPRT 0\n");
             new_audio_gain = std::max<float>(-80.0f, std::min<float>(50.0f, new_audio_gain));
             emit newAudioGain(new_audio_gain);
+        }
+        else
+        {
+            answer = QString("RPRT 1\n");
+        }
+    }
+    else if (lvl.compare("RFPOWER", Qt::CaseInsensitive) == 0)
+    {
+        bool ok;
+        float power = cmdlist.value(2, "ERR").toFloat(&ok);
+        if (!tx_available)
+        {
+            answer = QString("RPRT -11\n");
+        }
+        else if (ok)
+        {
+            tx_power = std::max(0.0f, std::min(1.0f, power));
+            emit newTxPower(tx_power);
+            answer = QString("RPRT 0\n");
+        }
+        else
+        {
+            answer = QString("RPRT 1\n");
+        }
+    }
+    else if (lvl.compare("MICGAIN", Qt::CaseInsensitive) == 0)
+    {
+        bool ok;
+        float gain = cmdlist.value(2, "ERR").toFloat(&ok);
+        if (!tx_available)
+        {
+            answer = QString("RPRT -11\n");
+        }
+        else if (ok)
+        {
+            tx_mic_gain = std::max(0.0f, std::min(1.0f, gain));
+            emit newMicGain(tx_mic_gain);
+            answer = QString("RPRT 0\n");
         }
         else
         {
@@ -875,6 +960,34 @@ QString RemoteControl::cmd_set_func(QStringList cmdlist)
     return answer;
 }
 
+/* Get PTT status */
+QString RemoteControl::cmd_get_ptt() const
+{
+    return QString("%1\n").arg(tx_ptt ? 1 : 0);
+}
+
+/* Set PTT status */
+QString RemoteControl::cmd_set_ptt(QStringList cmdlist)
+{
+    QString state = cmdlist.value(1, "");
+    bool transmitting;
+
+    if (state == "1" || state.compare("ON", Qt::CaseInsensitive) == 0)
+        transmitting = true;
+    else if (state == "0" || state.compare("OFF", Qt::CaseInsensitive) == 0)
+        transmitting = false;
+    else
+        return QString("RPRT 1\n");
+
+    if (transmitting && !tx_available)
+        return QString("RPRT -11\n");
+
+    tx_ptt = transmitting;
+    emit newPtt(transmitting);
+
+    return QString("RPRT 0\n");
+}
+
 /* Get parameter */
 QString RemoteControl::cmd_get_param(QStringList cmdlist)
 {
@@ -985,6 +1098,20 @@ QString RemoteControl::cmd_lnb_lo(QStringList cmdlist)
  */
 QString RemoteControl::cmd_dump_state() const
 {
+    /* 0x22d = AM | USB | LSB | FM | AMS; TX power is not calibrated, so the
+     * 0..1000 mW range is only a nominal capability announcement. */
+    const QString tx_ranges = tx_available
+        ? QString("0.000000 10000000000.000000 0x22d 0 1000 0x1 0x0\n")
+        : QString("0 0 0 0 0 0 0\n");
+
+    const QString get_levels = tx_available
+        ? QString("0x40003020\n") /* SQL | STRENGTH | RFPOWER | MICGAIN */
+        : QString("0x40000020\n");
+
+    const QString set_levels = tx_available
+        ? QString("0x3020\n")     /* SQL | RFPOWER | MICGAIN */
+        : QString("0x20\n");
+
     return QString(
         /* rigctl protocol version */
         "0\n"
@@ -1004,9 +1131,9 @@ QString RemoteControl::cmd_dump_state() const
          */
         "0.000000 10000000000.000000 0x2ef -1 -1 0x1 0x0\n"
         /* End of RX frequency ranges. */
-        "0 0 0 0 0 0 0\n"
-        /* End of TX frequency ranges. The Gqrx is receiver only. */
-        "0 0 0 0 0 0 0\n"
+        "0 0 0 0 0 0 0\n")
+        + tx_ranges
+        + QString(
         /* Tuning steps: modes, tuning_step */
         "0xef 1\n"
         "0xef 0\n"
@@ -1044,11 +1171,10 @@ QString RemoteControl::cmd_dump_state() const
         /* Bit field list of get functions */
         "0\n" /* RIG_FUNC_NONE */
         /* Bit field list of set functions */
-        "0\n" /* RIG_FUNC_NONE */
-        /* Bit field list of get level */
-        "0x40000020\n" /* RIG_LEVEL_SQL | RIG_LEVEL_STRENGTH */
-        /* Bit field list of set level */
-        "0x20\n"       /* RIG_LEVEL_SQL */
+        "0\n" /* RIG_FUNC_NONE */)
+        + get_levels
+        + set_levels
+        + QString(
         /* Bit field list of get parm */
         "0\n" /* RIG_PARM_NONE */
         /* Bit field list of set parm */

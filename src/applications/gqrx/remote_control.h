@@ -84,6 +84,12 @@ public:
     void setReceiverStatus(bool enabled);
     void setGainStages(gain_list_t &gain_list);
 
+    /* transmit status */
+    void setTxAvailable(bool available);
+    void setPttStatus(bool transmitting);
+    void setTxPowerStatus(float power);
+    void setMicGainStatus(float gain);
+
 public slots:
     void setNewFrequency(qint64 freq);
     void setFilterOffset(qint64 freq);
@@ -121,6 +127,9 @@ signals:
     void dspChanged(bool value);
     void newRDSmode(bool value);
     void newAudioMuted(bool muted);
+    void newPtt(bool transmitting);
+    void newTxPower(float power);
+    void newMicGain(float gain);
 
 private slots:
     void acceptConnection();
@@ -155,6 +164,10 @@ private:
     bool        hamlib_compatible;
     gain_list_t gains;             /*!< Possible and current gain settings */
     bool        is_audio_muted;
+    bool        tx_available;      /*!< Whether TX is available for the current device/mode */
+    bool        tx_ptt;            /*!< Current PTT state */
+    float       tx_power;          /*!< TX power 0.0 to 1.0 */
+    float       tx_mic_gain;       /*!< Mic gain 0.0 to 1.0 */
 
     void        setNewRemoteFreq(qint64 freq);
     int         modeStrToInt(QString mode_str);
@@ -169,6 +182,8 @@ private:
     QString     cmd_set_level(QStringList cmdlist);
     QString     cmd_get_func(QStringList cmdlist);
     QString     cmd_set_func(QStringList cmdlist);
+    QString     cmd_get_ptt() const;
+    QString     cmd_set_ptt(QStringList cmdlist);
     QString     cmd_get_vfo() const;
     QString     cmd_set_vfo(QStringList cmdlist);
     QString     cmd_get_split_vfo() const;

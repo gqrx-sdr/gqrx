@@ -23,6 +23,7 @@
 #ifndef MAINWINDOW_H
 #define MAINWINDOW_H
 
+#include <QAction>
 #include <QColor>
 #include <QMainWindow>
 #include <QPointer>
@@ -39,6 +40,7 @@
 #include "qtgui/dockfft.h"
 #include "qtgui/dockbookmarks.h"
 #include "qtgui/dockrds.h"
+#include "qtgui/docktx.h"
 #include "qtgui/afsk1200win.h"
 #include "qtgui/iq_tool.h"
 #include "qtgui/dxc_options.h"
@@ -46,6 +48,7 @@
 #include "applications/gqrx/recentconfig.h"
 #include "applications/gqrx/remote_control.h"
 #include "applications/gqrx/receiver.h"
+#include "applications/gqrx/transmitter.h"
 
 namespace Ui {
     class MainWindow;  /*! The main window UI */
@@ -104,6 +107,7 @@ private:
     DockFft        *uiDockFft;
     DockBookmarks  *uiDockBookmarks;
     DockRDS        *uiDockRDS;
+    DockTx         *uiDockTx;
 
     CIqTool        *iq_tool;
     DXCOptions     *dxc_options;
@@ -126,6 +130,13 @@ private:
 
     RemoteControl *remote;
 
+    transmitter *tx;
+    QAction     *actionTransmit;
+    bool         d_tx_enabled;
+    bool         d_tx_available;
+    bool         d_tx_mode_ok;
+    bool         d_tx_active;
+
     std::map<QString, QVariant> devList;
 
     // dummy widget to enforce linking to QtSvg
@@ -145,6 +156,13 @@ private:
     void rxOffsetZeroShortcut();
     void toggleFreezeShortcut();
     void toggleMarkers();
+
+    /* transmit */
+    qint64 currentTxFrequency() const;
+    bool   txModeForDemod(int demod, tx_modulator::mode &mode, QString &name) const;
+    void   updateTxAvailability();
+    void   updateTxMode();
+    void   syncTxUi();
 
 private slots:
     /* RecentConfig */
@@ -184,6 +202,14 @@ private slots:
     double setSqlLevelAuto();
     void setAudioGain(float gain);
     void setPassband(int bandwidth);
+
+    /* transmit */
+    void setPtt(bool transmitting);
+    void setTxDrive(int percent);
+    void setTxMicGain(double gain_db);
+    void setTxRfGain(double gain_db);
+    void setTxPowerFromRemote(float power);
+    void setTxMicGainFromRemote(float gain);
 
     /* audio recording and playback */
     void startAudioRec(const QString& filename);

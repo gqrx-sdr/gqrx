@@ -15,6 +15,11 @@ Main window actions:
  Delete         Clear waterfall
  Ctrl+Q         Quit the program
 
+Transmit (TX-capable SDRs):
+
+ Ctrl+Shift+T   Toggle transmit (PTT)
+ Esc            Stop transmitting
+
 Receiver modes:
 
  !              Demod off
