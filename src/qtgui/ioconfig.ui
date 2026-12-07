@@ -6,8 +6,8 @@
    <rect>
     <x>0</x>
     <y>0</y>
-    <width>322</width>
-    <height>438</height>
+    <width>340</width>
+    <height>560</height>
    </rect>
   </property>
   <property name="windowTitle">
@@ -327,6 +327,83 @@ Leave it at default unless you know what you are doing.</string>
     </widget>
    </item>
    <item>
+    <widget class="Line" name="lineTx">
+     <property name="orientation">
+      <enum>Qt::Horizontal</enum>
+     </property>
+    </widget>
+   </item>
+   <item>
+    <widget class="QGroupBox" name="groupBoxTx">
+     <property name="title">
+      <string>Transmit (TX)</string>
+     </property>
+     <layout class="QFormLayout" name="formLayoutTx">
+      <property name="fieldGrowthPolicy">
+       <enum>QFormLayout::AllNonFixedFieldsGrow</enum>
+      </property>
+      <property name="labelAlignment">
+       <set>Qt::AlignRight|Qt::AlignTrailing|Qt::AlignVCenter</set>
+      </property>
+      <item row="0" column="0" colspan="2">
+       <widget class="QCheckBox" name="txEnableCheckBox">
+        <property name="toolTip">
+         <string>Enable transmit controls when a TX-capable SDR is selected. Disable to hide all TX UI elements.</string>
+        </property>
+        <property name="text">
+         <string>Enable TX support</string>
+        </property>
+        <property name="checked">
+         <bool>true</bool>
+        </property>
+       </widget>
+      </item>
+      <item row="1" column="0">
+       <widget class="QLabel" name="txDevLabel">
+        <property name="text">
+         <string>TX device</string>
+        </property>
+       </widget>
+      </item>
+      <item row="1" column="1">
+       <widget class="QLineEdit" name="txDevEdit">
+        <property name="toolTip">
+         <string>Optional gr-osmosdr sink device string override. Leave blank to transmit using the I/Q input device.</string>
+        </property>
+        <property name="placeholderText">
+         <string>Same as I/Q input</string>
+        </property>
+       </widget>
+      </item>
+      <item row="2" column="0">
+       <widget class="QLabel" name="inAudioDevLabel">
+        <property name="text">
+         <string>Audio input</string>
+        </property>
+       </widget>
+      </item>
+      <item row="2" column="1">
+       <widget class="QComboBox" name="inAudioDevCombo">
+        <property name="toolTip">
+         <string>Select which microphone or audio input device to use when transmitting.</string>
+        </property>
+        <property name="sizeAdjustPolicy">
+         <enum>QComboBox::AdjustToContents</enum>
+        </property>
+        <property name="minimumContentsLength">
+         <number>15</number>
+        </property>
+        <item>
+         <property name="text">
+          <string>Default</string>
+         </property>
+        </item>
+       </widget>
+      </item>
+     </layout>
+    </widget>
+   </item>
+   <item>
     <widget class="QDialogButtonBox" name="buttonBox">
      <property name="orientation">
       <enum>Qt::Horizontal</enum>
@@ -347,6 +424,9 @@ Leave it at default unless you know what you are doing.</string>
   <tabstop>loSpinBox</tabstop>
   <tabstop>outDevCombo</tabstop>
   <tabstop>outSrCombo</tabstop>
+  <tabstop>txEnableCheckBox</tabstop>
+  <tabstop>txDevEdit</tabstop>
+  <tabstop>inAudioDevCombo</tabstop>
  </tabstops>
  <resources>
   <include location="../../resources/icons.qrc"/>

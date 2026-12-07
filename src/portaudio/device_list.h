@@ -63,6 +63,9 @@ public:
     vector<portaudio_device> get_input_devices() { return d_sources; }
     vector<portaudio_device> get_output_devices() {return d_sinks; }
 
+    /** Get input device index. Returns -1 if not found */
+    PaDeviceIndex   get_input_device_index(const string name) const;
+
     /** Get output device index. Returns -1 if not found */
     PaDeviceIndex   get_output_device_index(const string name) const;
 

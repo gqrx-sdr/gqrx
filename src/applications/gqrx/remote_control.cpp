@@ -54,6 +54,15 @@ RemoteControl::RemoteControl(QObject *parent) :
     receiver_running = false;
     hamlib_compatible = false;
     is_audio_muted = false;
+    tx_available = false;
+    ptt_status = false;
+    split_enabled = false;
+    active_vfo = "VFOA";
+    split_vfo = "VFOA";
+    split_tx_freq = 0;
+    tx_rf_power = 0.80f;
+    tx_mic_gain_db = 0.0f;
+    tx_alc_db = 0.0f;
 
     rc_port = DEFAULT_RC_PORT;
     rc_allowed_hosts.append(DEFAULT_RC_ALLOWED_HOSTS);
@@ -76,16 +85,16 @@ void RemoteControl::start_server()
 /*! \brief Stop the server. */
 void RemoteControl::stop_server()
 {
-	for(auto sock : rc_sockets) {
-		sock->close();
-		sock->deleteLater();
-	}
+    std::set<QTcpSocket*> sockets;
+    sockets.swap(rc_sockets);
+    for (auto sock : sockets) {
+        sock->disconnect(this);
+        sock->close();
+        sock->deleteLater();
+    }
 
-	rc_sockets.clear();
-	
     if (rc_server.isListening())
         rc_server.close();
-
 }
 
 /*! \brief Read settings. */
@@ -210,40 +219,55 @@ void RemoteControl::startRead()
         if (bytes_read < 2)  // command + '\n'
             continue;
 
+        QString raw_trimmed = QString(buffer).trimmed();
 #if QT_VERSION < QT_VERSION_CHECK(5, 14, 0)
-        QStringList cmdlist = QString(buffer).trimmed().split(" ", QString::SkipEmptyParts);
+        QStringList cmdlist = raw_trimmed.split(" ", QString::SkipEmptyParts);
 #else
-        QStringList cmdlist = QString(buffer).trimmed().split(" ", Qt::SkipEmptyParts);
+        QStringList cmdlist = raw_trimmed.split(" ", Qt::SkipEmptyParts);
 #endif
 
         if (cmdlist.size() == 0)
             continue;
 
         QString cmd = cmdlist[0];
-        if (cmd == "f")
+        if (cmd == "f" || cmd == "\\get_freq")
             answer = cmd_get_freq();
-        else if (cmd == "F")
+        else if (cmd == "F" || cmd == "\\set_freq")
             answer = cmd_set_freq(cmdlist);
-        else if (cmd == "m")
+        else if (cmd == "m" || cmd == "\\get_mode")
             answer = cmd_get_mode();
-        else if (cmd == "M")
+        else if (cmd == "M" || cmd == "\\set_mode")
             answer = cmd_set_mode(cmdlist);
-        else if (cmd == "l")
+        else if (cmd == "t" || cmd == "\\get_ptt")
+            answer = cmd_get_ptt();
+        else if (cmd == "T" || cmd == "\\set_ptt")
+            answer = cmd_set_ptt(cmdlist);
+        else if (cmd == "l" || cmd == "\\get_level")
             answer = cmd_get_level(cmdlist);
-        else if (cmd == "L")
+        else if (cmd == "L" || cmd == "\\set_level")
             answer = cmd_set_level(cmdlist);
-        else if (cmd == "u")
+        else if (cmd == "u" || cmd == "\\get_func")
             answer = cmd_get_func(cmdlist);
-        else if (cmd == "U")
+        else if (cmd == "U" || cmd == "\\set_func")
             answer = cmd_set_func(cmdlist);
-        else if (cmd == "v")
+        else if (cmd == "v" || cmd == "\\get_vfo")
             answer = cmd_get_vfo();
-        else if (cmd == "V")
+        else if (cmd == "V" || cmd == "\\set_vfo")
             answer = cmd_set_vfo(cmdlist);
-        else if (cmd == "s")
+        else if (cmd == "s" || cmd == "\\get_split_vfo")
             answer = cmd_get_split_vfo();
-        else if (cmd == "S")
-            answer = cmd_set_split_vfo();
+        else if (cmd == "S" || cmd == "\\set_split_vfo")
+            answer = cmd_set_split_vfo(cmdlist);
+        else if (cmd == "i" || cmd == "\\get_split_freq")
+            answer = cmd_get_split_freq();
+        else if (cmd == "I" || cmd == "\\set_split_freq")
+            answer = cmd_set_split_freq(cmdlist);
+        else if (cmd == "x" || cmd == "\\get_split_mode")
+            answer = cmd_get_split_mode();
+        else if (cmd == "X" || cmd == "\\set_split_mode")
+            answer = cmd_set_split_mode(cmdlist);
+        else if (cmd == "b" || cmd == "\\send_morse")
+            answer = cmd_send_morse(raw_trimmed);
         else if (cmd == "p")
             answer = cmd_get_param(cmdlist);
         else if (cmd == "_")
@@ -460,6 +484,89 @@ void RemoteControl::setRdsRadiotext(QString text)
     rds_radiotext = text;
 }
 
+void RemoteControl::setTxAvailable(bool available)
+{
+    tx_available = available;
+    if (!available)
+    {
+        ptt_status = false;
+        split_enabled = false;
+        active_vfo = "VFOA";
+        split_vfo = "VFOA";
+    }
+}
+
+void RemoteControl::setTxGainStages(const gain_list_t &gain_list)
+{
+    tx_gains = gain_list;
+}
+
+void RemoteControl::setPttStatus(bool transmitting)
+{
+    ptt_status = transmitting;
+}
+
+void RemoteControl::setSplitStatus(bool enabled)
+{
+    split_enabled = enabled;
+    split_vfo = enabled ? "VFOB" : "VFOA";
+}
+
+void RemoteControl::setSplitFrequency(qint64 freq_hz)
+{
+    split_tx_freq = freq_hz;
+}
+
+void RemoteControl::setRfPowerLevel(float power_0_to_1)
+{
+    tx_rf_power = std::max(0.0f, std::min(1.0f, power_0_to_1));
+}
+
+void RemoteControl::setMicGainDb(float gain_db)
+{
+    tx_mic_gain_db = std::max(-30.0f, std::min(30.0f, gain_db));
+}
+
+void RemoteControl::setAlcLevelDb(float alc_db)
+{
+    tx_alc_db = alc_db;
+}
+
+bool RemoteControl::setTxGain(QString name, double gain)
+{
+    for (auto &g : tx_gains)
+    {
+        if (name == QString::fromStdString(g.name))
+        {
+            double clamped = std::max(g.start, std::min(g.stop, gain));
+            if (clamped != g.value)
+            {
+                g.value = clamped;
+                emit txGainChanged(name, clamped);
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+bool RemoteControl::isTxCapableMode(int mode) const
+{
+    switch (mode)
+    {
+    case DockRxOpt::MODE_AM:
+    case DockRxOpt::MODE_AM_SYNC:
+    case DockRxOpt::MODE_NFM:
+    case DockRxOpt::MODE_LSB:
+    case DockRxOpt::MODE_USB:
+    case DockRxOpt::MODE_CWL:
+    case DockRxOpt::MODE_CWU:
+        return true;
+    default:
+        return false;
+    }
+}
+
 
 /*! \brief Convert mode string to enum (DockRxOpt::rxopt_mode_idx)
  *  \param mode The Hamlib rigctld compatible mode string
@@ -604,6 +711,8 @@ QString RemoteControl::intToModeStr(int mode)
 /* Get frequency */
 QString RemoteControl::cmd_get_freq() const
 {
+    if (tx_available && active_vfo == "VFOB")
+        return QString("%1\n").arg(split_tx_freq > 0 ? split_tx_freq : rc_freq);
     return QString("%1\n").arg(rc_freq);
 }
 
@@ -613,9 +722,17 @@ QString RemoteControl::cmd_set_freq(QStringList cmdlist)
     bool ok;
     double freq = cmdlist.value(1, "ERR").toDouble(&ok);
 
-    if (ok)
+    if (ok && freq > 0.0)
     {
-        setNewRemoteFreq((qint64)freq);
+        if (tx_available && active_vfo == "VFOB")
+        {
+            split_tx_freq = (qint64)freq;
+            emit newSplitFreq(split_tx_freq);
+        }
+        else
+        {
+            setNewRemoteFreq((qint64)freq);
+        }
         return QString("RPRT 0\n");
     }
 
@@ -664,6 +781,43 @@ QString RemoteControl::cmd_set_mode(QStringList cmdlist)
     return answer;
 }
 
+/* Get PTT status */
+QString RemoteControl::cmd_get_ptt() const
+{
+    return QString("%1\n").arg(ptt_status ? 1 : 0);
+}
+
+/* Set PTT status (supports both 'T <ptt>' and 'T <vfo> <ptt>') */
+QString RemoteControl::cmd_set_ptt(QStringList cmdlist)
+{
+    QString arg = (cmdlist.size() >= 3) ? cmdlist.value(2, "ERR") : cmdlist.value(1, "ERR");
+    if (arg == "?")
+        return tx_available ? QString("0 1\n") : QString("0\n");
+
+    bool ok = false;
+    int ptt = arg.toInt(&ok);
+    if (!ok || ptt < 0)
+        return QString("RPRT 1\n");
+
+    if (ptt > 0)
+    {
+        if (!tx_available || !isTxCapableMode(rc_mode))
+            return QString("RPRT 1\n");
+
+        ptt_status = true;
+        emit newPtt(true);
+        if (!ptt_status)
+            return QString("RPRT 1\n");
+    }
+    else
+    {
+        ptt_status = false;
+        emit newPtt(false);
+    }
+
+    return QString("RPRT 0\n");
+}
+
 /* Get level */
 QString RemoteControl::cmd_get_level(QStringList cmdlist)
 {
@@ -675,7 +829,15 @@ QString RemoteControl::cmd_get_level(QStringList cmdlist)
         QStringList names;
         for(auto &g : gains)
             names.push_back(QString("%1_GAIN").arg(QString::fromStdString(g.name)));
-        answer = QString("SQL STRENGTH AF %1\n").arg(names.join(" "));
+        if (tx_available)
+        {
+            names.push_back("RFPOWER");
+            names.push_back("MICGAIN");
+            names.push_back("ALC");
+            for (const auto &tg : tx_gains)
+                names.push_back(QString("TX_%1_GAIN").arg(QString::fromStdString(tg.name)));
+        }
+        answer = QString("SQL STRENGTH AF %1\n").arg(names.join(" ")).trimmed() + "\n";
     }
     else if (lvl.compare("STRENGTH", Qt::CaseInsensitive) == 0 || lvl.isEmpty())
     {
@@ -688,6 +850,41 @@ QString RemoteControl::cmd_get_level(QStringList cmdlist)
     else if (lvl.compare("AF", Qt::CaseInsensitive) == 0)
     {
         answer = QString("%1\n").arg((double)audio_gain, 0, 'f', 1);
+    }
+    else if (lvl.compare("RFPOWER", Qt::CaseInsensitive) == 0)
+    {
+        if (!tx_available)
+            return QString("RPRT 1\n");
+        answer = QString("%1\n").arg((double)tx_rf_power, 0, 'f', 2);
+    }
+    else if (lvl.compare("MICGAIN", Qt::CaseInsensitive) == 0)
+    {
+        if (!tx_available)
+            return QString("RPRT 1\n");
+        double norm = ((double)tx_mic_gain_db + 30.0) / 60.0;
+        norm = std::max(0.0, std::min(1.0, norm));
+        answer = QString("%1\n").arg(norm, 0, 'f', 2);
+    }
+    else if (lvl.compare("ALC", Qt::CaseInsensitive) == 0)
+    {
+        if (!tx_available)
+            return QString("RPRT 1\n");
+        answer = QString("%1\n").arg((double)tx_alc_db, 0, 'f', 1);
+    }
+    else if (lvl.size() > 8 && lvl.startsWith("TX_") && lvl.endsWith("_GAIN"))
+    {
+        if (!tx_available)
+            return QString("RPRT 1\n");
+        QString stage = lvl.mid(3, lvl.size() - 8);
+        answer = QString("RPRT 1\n");
+        for (const auto &tg : tx_gains)
+        {
+            if (stage == QString::fromStdString(tg.name))
+            {
+                answer = QString("%1\n").arg(tg.value);
+                break;
+            }
+        }
     }
     else if (lvl.endsWith("_GAIN"))
     {
@@ -721,7 +918,55 @@ QString RemoteControl::cmd_set_level(QStringList cmdlist)
         QStringList names;
         for(auto &g : gains)
             names.push_back(QString("%1_GAIN").arg(QString::fromStdString(g.name)));
-        answer = QString("SQL AF %1\n").arg(names.join(" "));
+        if (tx_available)
+        {
+            names.push_back("RFPOWER");
+            names.push_back("MICGAIN");
+            for (const auto &tg : tx_gains)
+                names.push_back(QString("TX_%1_GAIN").arg(QString::fromStdString(tg.name)));
+        }
+        answer = QString("SQL AF %1\n").arg(names.join(" ")).trimmed() + "\n";
+    }
+    else if (lvl.compare("RFPOWER", Qt::CaseInsensitive) == 0)
+    {
+        bool ok = false;
+        float pwr = cmdlist.value(2, "ERR").toFloat(&ok);
+        if (ok && tx_available)
+        {
+            tx_rf_power = std::max(0.0f, std::min(1.0f, pwr));
+            emit newRfPower(tx_rf_power);
+            answer = QString("RPRT 0\n");
+        }
+        else
+        {
+            answer = QString("RPRT 1\n");
+        }
+    }
+    else if (lvl.compare("MICGAIN", Qt::CaseInsensitive) == 0)
+    {
+        bool ok = false;
+        float norm = cmdlist.value(2, "ERR").toFloat(&ok);
+        if (ok && tx_available)
+        {
+            norm = std::max(0.0f, std::min(1.0f, norm));
+            tx_mic_gain_db = norm * 60.0f - 30.0f;
+            emit newMicGain(tx_mic_gain_db);
+            answer = QString("RPRT 0\n");
+        }
+        else
+        {
+            answer = QString("RPRT 1\n");
+        }
+    }
+    else if (lvl.size() > 8 && lvl.startsWith("TX_") && lvl.endsWith("_GAIN"))
+    {
+        QString stage = lvl.mid(3, lvl.size() - 8);
+        bool ok = false;
+        double gain = cmdlist.value(2, "ERR").toDouble(&ok);
+        if (ok && tx_available && setTxGain(stage, gain))
+            answer = QString("RPRT 0\n");
+        else
+            answer = QString("RPRT 1\n");
     }
     else if (lvl.compare("SQL", Qt::CaseInsensitive) == 0)
     {
@@ -779,7 +1024,9 @@ QString RemoteControl::cmd_get_func(QStringList cmdlist)
     QString func = cmdlist.value(1, "");
 
     if (func == "?")
-        answer = QString("RECORD IQRECORD DSP RDS MUTE\n");
+        answer = tx_available
+            ? QString("RECORD IQRECORD DSP RDS MUTE PTT\n")
+            : QString("RECORD IQRECORD DSP RDS MUTE\n");
     else if (func.compare("RECORD", Qt::CaseInsensitive) == 0)
         answer = QString("%1\n").arg(audio_recorder_status);
     else if (func.compare("IQRECORD", Qt::CaseInsensitive) == 0)
@@ -790,6 +1037,8 @@ QString RemoteControl::cmd_get_func(QStringList cmdlist)
         answer = QString("%1\n").arg(rds_status);
     else if (func.compare("MUTE", Qt::CaseInsensitive) == 0)
         answer = QString("%1\n").arg(is_audio_muted ? '1' : '0');
+    else if (func.compare("PTT", Qt::CaseInsensitive) == 0 && tx_available)
+        answer = QString("%1\n").arg(ptt_status ? '1' : '0');
     else
         answer = QString("RPRT 1\n");
 
@@ -806,7 +1055,15 @@ QString RemoteControl::cmd_set_func(QStringList cmdlist)
 
     if (func == "?")
     {
-        answer = QString("RECORD IQRECORD DSP RDS MUTE\n");
+        answer = tx_available
+            ? QString("RECORD IQRECORD DSP RDS MUTE PTT\n")
+            : QString("RECORD IQRECORD DSP RDS MUTE\n");
+    }
+    else if ((func.compare("PTT", Qt::CaseInsensitive) == 0) && ok)
+    {
+        QStringList ptt_args;
+        ptt_args << "T" << QString::number(status);
+        answer = cmd_set_ptt(ptt_args);
     }
     else if ((func.compare("RECORD", Qt::CaseInsensitive) == 0) && ok)
     {
@@ -895,38 +1152,118 @@ QString RemoteControl::cmd_get_param(QStringList cmdlist)
     return answer;
 }
 
-/* Get current 'VFO' (fake, only for hamlib) */
+/* Get current VFO */
 QString RemoteControl::cmd_get_vfo() const
 {
-    return QString("VFOA\n");
-};
+    return QString("%1\n").arg(active_vfo);
+}
 
-/* Set 'VFO' (fake, only for hamlib) */
+/* Set VFO */
 QString RemoteControl::cmd_set_vfo(QStringList cmdlist)
 {
     QString cmd_arg = cmdlist.value(1, "");
     QString answer;
 
     if (cmd_arg == "?")
-        answer = QString("VFOA\n");
-    else if (cmd_arg == "VFOA")
+        answer = tx_available ? QString("VFOA VFOB\n") : QString("VFOA\n");
+    else if (cmd_arg.compare("VFOA", Qt::CaseInsensitive) == 0)
+    {
+        active_vfo = "VFOA";
         answer = QString("RPRT 0\n");
+    }
+    else if (tx_available && cmd_arg.compare("VFOB", Qt::CaseInsensitive) == 0)
+    {
+        active_vfo = "VFOB";
+        answer = QString("RPRT 0\n");
+    }
     else
         answer = QString("RPRT 1\n");
 
     return answer;
-};
+}
 
-/* Get 'Split' mode (fake, only for hamlib) */
+/* Get Split VFO status and TX VFO */
 QString RemoteControl::cmd_get_split_vfo() const
 {
-    return QString("0\nVFOA\n");
-};
+    return QString("%1\n%2\n").arg(split_enabled ? 1 : 0).arg(split_vfo);
+}
 
-/* Set 'Split' mode (fake, only for hamlib) */
-QString RemoteControl::cmd_set_split_vfo()
+/* Set Split VFO ('S <split> [tx_vfo]') */
+QString RemoteControl::cmd_set_split_vfo(QStringList cmdlist)
 {
-    return QString("RPRT 1\n");
+    if (!tx_available)
+        return QString("RPRT 1\n");
+
+    bool ok = false;
+    int split_val = cmdlist.value(1, "ERR").toInt(&ok);
+    if (!ok || (split_val != 0 && split_val != 1))
+        return QString("RPRT 1\n");
+
+    QString target_vfo = cmdlist.value(2, split_val ? "VFOB" : "VFOA").toUpper();
+    if (target_vfo != "VFOA" && target_vfo != "VFOB")
+        return QString("RPRT 1\n");
+
+    split_enabled = (split_val != 0);
+    split_vfo = target_vfo;
+    if (split_enabled && split_tx_freq <= 0)
+        split_tx_freq = rc_freq;
+
+    emit newSplitVfo(split_enabled);
+    return QString("RPRT 0\n");
+}
+
+/* Get Split TX frequency */
+QString RemoteControl::cmd_get_split_freq() const
+{
+    return QString("%1\n").arg(split_tx_freq > 0 ? split_tx_freq : rc_freq);
+}
+
+/* Set Split TX frequency ('I <tx_freq_hz>') */
+QString RemoteControl::cmd_set_split_freq(QStringList cmdlist)
+{
+    if (!tx_available)
+        return QString("RPRT 1\n");
+
+    bool ok = false;
+    double freq = cmdlist.value(1, "ERR").toDouble(&ok);
+    if (!ok || freq <= 0.0)
+        return QString("RPRT 1\n");
+
+    split_tx_freq = (qint64)freq;
+    emit newSplitFreq(split_tx_freq);
+    return QString("RPRT 0\n");
+}
+
+/* Get Split TX mode and passband */
+QString RemoteControl::cmd_get_split_mode()
+{
+    return cmd_get_mode();
+}
+
+/* Set Split TX mode and passband */
+QString RemoteControl::cmd_set_split_mode(QStringList cmdlist)
+{
+    if (!tx_available)
+        return QString("RPRT 1\n");
+    return cmd_set_mode(cmdlist);
+}
+
+/* Queue Morse text ('b <text>' / '\send_morse <text>') */
+QString RemoteControl::cmd_send_morse(const QString &raw_line)
+{
+    if (!tx_available || (rc_mode != DockRxOpt::MODE_CWL && rc_mode != DockRxOpt::MODE_CWU))
+        return QString("RPRT 1\n");
+
+    int sp = raw_line.indexOf(' ');
+    if (sp < 0)
+        return QString("RPRT 1\n");
+
+    QString msg = raw_line.mid(sp + 1).trimmed();
+    if (msg.isEmpty())
+        return QString("RPRT 1\n");
+
+    emit newCwText(msg);
+    return QString("RPRT 0\n");
 }
 
 /* Get info */
@@ -1002,10 +1339,11 @@ QString RemoteControl::cmd_dump_state() const
          *  ant - Antenna list equipped with this range, 0 means all
          *  FIXME: limits can be gets from receiver::get_rf_range()
          */
-        "0.000000 10000000000.000000 0x2ef -1 -1 0x1 0x0\n"
+        "0.000000 10000000000.000000 0x2ef -1 -1 %1 0x0\n"
         /* End of RX frequency ranges. */
         "0 0 0 0 0 0 0\n"
-        /* End of TX frequency ranges. The Gqrx is receiver only. */
+        /* TX frequency ranges (empty when RX-only or TX disabled). */
+        "%2"
         "0 0 0 0 0 0 0\n"
         /* Tuning steps: modes, tuning_step */
         "0xef 1\n"
@@ -1046,11 +1384,15 @@ QString RemoteControl::cmd_dump_state() const
         /* Bit field list of set functions */
         "0\n" /* RIG_FUNC_NONE */
         /* Bit field list of get level */
-        "0x40000020\n" /* RIG_LEVEL_SQL | RIG_LEVEL_STRENGTH */
+        "%3\n"
         /* Bit field list of set level */
-        "0x20\n"       /* RIG_LEVEL_SQL */
+        "%4\n"
         /* Bit field list of get parm */
         "0\n" /* RIG_PARM_NONE */
         /* Bit field list of set parm */
-        "0\n" /* RIG_PARM_NONE */);
+        "0\n" /* RIG_PARM_NONE */)
+        .arg(QString(tx_available ? "0x3" : "0x1"))
+        .arg(QString(tx_available ? "0.000000 10000000000.000000 0x2af 1 1000 0x3 0x0\n" : ""))
+        .arg(QString(tx_available ? "0x40041420" : "0x40000020"))
+        .arg(QString(tx_available ? "0x1420" : "0x20"));
 }

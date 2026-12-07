@@ -83,6 +83,9 @@ public:
     }
     void setReceiverStatus(bool enabled);
     void setGainStages(gain_list_t &gain_list);
+    void setTxAvailable(bool available);
+    bool isTxAvailable() const { return tx_available; }
+    void setTxGainStages(const gain_list_t &gain_list);
 
 public slots:
     void setNewFrequency(qint64 freq);
@@ -104,6 +107,13 @@ public slots:
     void rdsPI(QString program_id);
     void setRdsStation(QString name);
     void setRdsRadiotext(QString text);
+    void setPttStatus(bool transmitting);
+    void setSplitStatus(bool enabled);
+    void setSplitFrequency(qint64 freq_hz);
+    void setRfPowerLevel(float power_0_to_1);
+    void setMicGainDb(float gain_db);
+    void setAlcLevelDb(float alc_db);
+    bool setTxGain(QString name, double gain);
 
 signals:
     void newFrequency(qint64 freq);
@@ -121,6 +131,13 @@ signals:
     void dspChanged(bool value);
     void newRDSmode(bool value);
     void newAudioMuted(bool muted);
+    void newPtt(bool on);
+    void newSplitVfo(bool enabled);
+    void newSplitFreq(qint64 freq_hz);
+    void newRfPower(float power_0_to_1);
+    void newMicGain(float gain_db);
+    void txGainChanged(QString name, double value);
+    void newCwText(QString text);
 
 private slots:
     void acceptConnection();
@@ -155,16 +172,29 @@ private:
     bool        hamlib_compatible;
     gain_list_t gains;             /*!< Possible and current gain settings */
     bool        is_audio_muted;
+    bool        tx_available;      /*!< Whether TX is enabled and supported by hardware */
+    bool        ptt_status;        /*!< Active PTT state */
+    bool        split_enabled;     /*!< Split TX VFO mode enabled */
+    QString     active_vfo;        /*!< Active VFO ("VFOA" or "VFOB") */
+    QString     split_vfo;         /*!< Split TX VFO ("VFOA" or "VFOB") */
+    qint64      split_tx_freq;     /*!< Split TX frequency in Hz */
+    float       tx_rf_power;       /*!< Normalized TX RF drive [0.0, 1.0] */
+    float       tx_mic_gain_db;    /*!< TX microphone gain in dB [-30.0, +30.0] */
+    float       tx_alc_db;         /*!< TX ALC gain reduction in dB */
+    gain_list_t tx_gains;          /*!< Hardware TX gain stage settings */
 
     void        setNewRemoteFreq(qint64 freq);
     int         modeStrToInt(QString mode_str);
     QString     intToModeStr(int mode);
+    bool        isTxCapableMode(int mode) const;
 
     /* RC commands */
     QString     cmd_get_freq() const;
     QString     cmd_set_freq(QStringList cmdlist);
     QString     cmd_get_mode();
     QString     cmd_set_mode(QStringList cmdlist);
+    QString     cmd_get_ptt() const;
+    QString     cmd_set_ptt(QStringList cmdlist);
     QString     cmd_get_level(QStringList cmdlist);
     QString     cmd_set_level(QStringList cmdlist);
     QString     cmd_get_func(QStringList cmdlist);
@@ -172,7 +202,12 @@ private:
     QString     cmd_get_vfo() const;
     QString     cmd_set_vfo(QStringList cmdlist);
     QString     cmd_get_split_vfo() const;
-    QString     cmd_set_split_vfo();
+    QString     cmd_set_split_vfo(QStringList cmdlist);
+    QString     cmd_get_split_freq() const;
+    QString     cmd_set_split_freq(QStringList cmdlist);
+    QString     cmd_get_split_mode();
+    QString     cmd_set_split_mode(QStringList cmdlist);
+    QString     cmd_send_morse(const QString &raw_line);
     QString     cmd_get_info() const;
     QString     cmd_get_param(QStringList cmdlist);
     QString     cmd_AOS();

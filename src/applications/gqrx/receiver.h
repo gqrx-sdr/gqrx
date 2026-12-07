@@ -30,6 +30,7 @@
 #include <gnuradio/blocks/wavfile_source.h>
 #include <gnuradio/top_block.h>
 #include <osmosdr/source.h>
+#include <map>
 #include <string>
 
 #include "dsp/correct_iq_cc.h"
@@ -115,7 +116,14 @@ public:
     void        start();
     void        stop();
     void        set_input_device(const std::string device);
+    std::string get_input_device(void) const { return input_devstr; }
     void        set_output_device(const std::string device);
+
+    /* Half/full-duplex TX coordination */
+    void        release_device_for_tx();
+    void        resume_device_after_tx();
+    bool        is_released_for_tx() const { return d_released_for_tx; }
+    void        set_tx_mute(bool muted);
 
     std::vector<std::string> get_antennas(void) const;
     void        set_antenna(const std::string &antenna);
@@ -249,6 +257,15 @@ private:
     bool        d_iq_rev;           /*!< Whether I/Q is reversed or not. */
     bool        d_dc_cancel;        /*!< Enable automatic DC removal. */
     bool        d_iq_balance;       /*!< Enable automatic IQ balance. */
+    float       d_af_gain_db;       /*!< Last configured AF gain in dB. */
+    bool        d_tx_muted;         /*!< Muted while transmitting. */
+    bool        d_released_for_tx;  /*!< True while half-duplex RX handle is released. */
+    bool        d_was_running_tx;   /*!< Receiver running state prior to TX release. */
+    bool        d_auto_gain;        /*!< Cached hardware AGC mode. */
+    double      d_freq_corr_ppm;    /*!< Cached frequency correction in ppm. */
+    double      d_analog_bw;        /*!< Cached analog bandwidth in Hz. */
+    std::string d_antenna;          /*!< Cached selected antenna name. */
+    std::map<std::string, double> d_saved_gains; /*!< Cached manual gain values across half-duplex TX. */
 
     std::string input_devstr;  /*!< Current input device string. */
     std::string output_devstr; /*!< Current output device string. */

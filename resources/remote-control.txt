@@ -11,6 +11,11 @@ Supported commands:
     Set demodulator mode and passband [Hz]
     Passing a '?' as the first argument instead of 'mode' will return
     a space separated list of radio backend supported modes.
+ t
+    Get PTT (transmit) status (0 = RX, 1 = TX)
+ T <ptt>
+    Set PTT (transmit) status (0 = RX, 1 = TX). Fails with RPRT 1 if TX is
+    disabled or unsupported by the configured SDR device.
  l|L ?
     Get a space separated list of settings available for reading (l) or writing (L).
  l STRENGTH
@@ -23,10 +28,24 @@ Supported commands:
     Get audio gain [dB]
  L AF <gain>
     Set audio gain to <gain> [dB]
+ l RFPOWER
+    Get normalized TX RF power / drive [0.00 - 1.00]
+ L RFPOWER <power>
+    Set normalized TX RF power / drive [0.00 - 1.00]
+ l MICGAIN
+    Get normalized TX microphone gain [0.00 - 1.00] (-30 dB to +30 dB)
+ L MICGAIN <gain>
+    Set normalized TX microphone gain [0.00 - 1.00] (-30 dB to +30 dB)
+ l ALC
+    Get TX ALC gain reduction [dB]
  l <gain_name>_GAIN
     Get the value of the gain setting with the name <gain_name>
  L <gain_name>_GAIN <value>
     Set the value of the gain setting with the name <gain_name> to <value>
+ l TX_<gain_name>_GAIN
+    Get the value of the hardware TX gain stage <gain_name>
+ L TX_<gain_name>_GAIN <value>
+    Set the value of the hardware TX gain stage <gain_name> to <value>
  p RDS_PI
     Get the RDS PI code (in hexadecimal). Returns 0000 if not applicable.
  p RDS_PS_NAME
@@ -53,6 +72,12 @@ Supported commands:
     Get audio mute status
  U MUTE <status>
     Set audio mute to <status>
+ u PTT
+    Get PTT (transmit) status
+ U PTT <status>
+    Set PTT (transmit) status to <status> (0 or 1)
+ b <text>
+    Queue Morse text for CW transmission (when in CW-L or CW-U mode)
  q|Q
     Close connection
  AOS
@@ -69,13 +94,21 @@ Supported commands:
  \get_powerstat
     Get power status (only usable for hamlib compatibility)
  v
-    Get 'VFO' (only usable for hamlib compatibility)
- V
-    Set 'VFO' (only usable for hamlib compatibility)
+    Get active VFO (VFOA or VFOB)
+ V <vfo>
+    Set active VFO (VFOA or VFOB when TX is available)
  s
-    Get 'Split' mode (only usable for hamlib compatibility)
- S
-    Set 'Split' mode (only usable for hamlib compatibility)
+    Get Split VFO status and TX VFO
+ S <split> [tx_vfo]
+    Enable (1) or disable (0) Split TX mode on <tx_vfo> (VFOB)
+ i
+    Get Split TX frequency [Hz]
+ I <frequency>
+    Set Split TX frequency [Hz]
+ x
+    Get Split TX mode and passband
+ X <mode> [passband]
+    Set Split TX mode and passband [Hz]
  _
     Get version
 
