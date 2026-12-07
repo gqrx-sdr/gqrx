@@ -3,6 +3,9 @@ Keyboard shortcuts
 Main window actions:
 
  Ctrl+D         Start/stop DSP
+ Ctrl+Shift+T   Toggle Push-To-Talk (PTT) transmit
+ Esc            Immediately unkey active PTT transmit
+ Ctrl+X         Show/hide Transmitter dock
  Ctrl+L         Load settings from a file
  Ctrl+S         Save current settings to a file
  Ctrl+Shift+B   Bookmark the current frequency and mode

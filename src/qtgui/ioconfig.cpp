@@ -41,6 +41,7 @@
 #include "osxaudio/device_list.h"
 #endif
 
+#include "applications/gqrx/tx_device_support.h"
 #include "qtgui/ioconfig.h"
 #include "ui_ioconfig.h"
 
@@ -51,7 +52,8 @@ CIoConfig::CIoConfig(QSettings * settings,
     QDialog(parent),
     ui(new Ui::CIoConfig),
     m_settings(settings),
-    m_devList(&devList)
+    m_devList(&devList),
+    m_userTxEnabled(settings->value("tx/enabled", true).toBool())
 {
     ui->setupUi(this);
 
@@ -75,6 +77,11 @@ CIoConfig::CIoConfig(QSettings * settings,
     // Output device
     updateOutDev();
 
+    // TX settings & audio input device
+    ui->txDevEdit->setText(settings->value("tx/device", "").toString());
+    updateInAudioDev();
+    updateTxSupportState();
+
     m_scanButton = new QPushButton("&Device scan", ui->buttonBox);
     ui->buttonBox->addButton(m_scanButton, QDialogButtonBox::ButtonRole::ActionRole);
 
@@ -82,6 +89,8 @@ CIoConfig::CIoConfig(QSettings * settings,
     connect(this, SIGNAL(accepted()), this, SLOT(saveConfig()));
     connect(ui->inDevCombo, SIGNAL(currentIndexChanged(int)), this, SLOT(inputDeviceSelected(int)));
     connect(ui->inDevEdit, SIGNAL(textChanged(QString)), this, SLOT(inputDevstrChanged(QString)));
+    connect(ui->txDevEdit, SIGNAL(textChanged(QString)), this, SLOT(txDevstrChanged(QString)));
+    connect(ui->txEnableCheckBox, SIGNAL(toggled(bool)), this, SLOT(txEnableToggled(bool)));
     connect(ui->inSrCombo, SIGNAL(editTextChanged(QString)), this, SLOT(inputRateChanged(QString)));
     connect(ui->decimCombo, SIGNAL(currentIndexChanged(int)), this, SLOT(decimationChanged(int)));
     connect(m_scanButton, SIGNAL(clicked(bool)), this, SLOT(onScanButtonClicked()));
@@ -217,6 +226,36 @@ void CIoConfig::saveConfig()
         m_settings->remove("input/decimation");
     else
         m_settings->setValue("input/decimation", int_val);
+
+    // TX settings
+    bool save_tx_enabled = ui->txEnableCheckBox->isEnabled()
+        ? ui->txEnableCheckBox->isChecked()
+        : m_userTxEnabled;
+    m_settings->setValue("tx/enabled", save_tx_enabled);
+
+    QString tx_dev = ui->txDevEdit->text().trimmed();
+    if (tx_dev.isEmpty())
+        m_settings->remove("tx/device");
+    else
+        m_settings->setValue("tx/device", tx_dev);
+
+    idx = ui->inAudioDevCombo->currentIndex();
+#if defined(WITH_PULSEAUDIO) || defined(WITH_PORTAUDIO) || defined(Q_OS_DARWIN)
+    if (idx > 0 && static_cast<size_t>(idx - 1) < inAudioDevList.size())
+    {
+        m_settings->setValue("audio_input/device",
+                             QString(inAudioDevList[idx - 1].get_name().c_str()));
+    }
+#else
+    if (idx > 0 || ui->inAudioDevCombo->currentText() != "Default")
+    {
+        m_settings->setValue("audio_input/device", ui->inAudioDevCombo->currentText());
+    }
+#endif
+    else
+    {
+        m_settings->remove("audio_input/device");
+    }
 }
 
 
@@ -686,6 +725,70 @@ void CIoConfig::updateOutDev()
 #endif // WITH_PULSEAUDIO
 }
 
+void CIoConfig::updateInAudioDev()
+{
+    QString in_audiodev = m_settings->value("audio_input/device", "").toString();
+
+    ui->inAudioDevCombo->clear();
+    ui->inAudioDevCombo->addItem("Default");
+
+#ifdef WITH_PULSEAUDIO
+    pa_device_list devices;
+    inAudioDevList = devices.get_input_devices();
+
+    for (size_t i = 0; i < inAudioDevList.size(); i++)
+    {
+        ui->inAudioDevCombo->addItem(QString(inAudioDevList[i].get_description().c_str()));
+        if (in_audiodev == QString(inAudioDevList[i].get_name().c_str()))
+            ui->inAudioDevCombo->setCurrentIndex(static_cast<int>(i + 1));
+    }
+#elif WITH_PORTAUDIO
+    portaudio_device_list devices;
+    inAudioDevList = devices.get_input_devices();
+
+    for (size_t i = 0; i < inAudioDevList.size(); i++)
+    {
+        ui->inAudioDevCombo->addItem(QString(inAudioDevList[i].get_description().c_str()));
+        if (in_audiodev == QString(inAudioDevList[i].get_name().c_str()))
+            ui->inAudioDevCombo->setCurrentIndex(static_cast<int>(i + 1));
+    }
+#elif defined(Q_OS_DARWIN)
+    osxaudio_device_list devices;
+    inAudioDevList = devices.get_input_devices();
+
+    for (size_t i = 0; i < inAudioDevList.size(); i++)
+    {
+        ui->inAudioDevCombo->addItem(QString(inAudioDevList[i].get_name().c_str()));
+        if (in_audiodev == QString(inAudioDevList[i].get_name().c_str()))
+            ui->inAudioDevCombo->setCurrentIndex(static_cast<int>(i + 1));
+    }
+#else
+    if (!in_audiodev.isEmpty() && in_audiodev != "Default")
+    {
+        ui->inAudioDevCombo->addItem(in_audiodev, in_audiodev);
+        ui->inAudioDevCombo->setCurrentIndex(1);
+    }
+    ui->inAudioDevCombo->setEditable(true);
+#endif
+}
+
+void CIoConfig::updateTxSupportState()
+{
+    QString effective_dev = ui->txDevEdit->text().trimmed();
+    if (effective_dev.isEmpty())
+        effective_dev = ui->inDevEdit->text().trimmed();
+
+    bool hw_supported = is_tx_supported_device(effective_dev.toStdString(), false);
+    ui->txEnableCheckBox->blockSignals(true);
+    ui->txEnableCheckBox->setEnabled(hw_supported);
+    ui->txEnableCheckBox->setChecked(hw_supported && m_userTxEnabled);
+    ui->txEnableCheckBox->blockSignals(false);
+
+    bool controls_active = hw_supported && m_userTxEnabled;
+    ui->inAudioDevCombo->setEnabled(controls_active);
+    ui->inAudioDevLabel->setEnabled(controls_active);
+}
+
 /**
  * @brief New input device has been selected by the user.
  * @param index The index of the item that has been selected in the combo box.
@@ -715,6 +818,21 @@ void CIoConfig::inputDevstrChanged(const QString &text)
         ui->buttonBox->button(QDialogButtonBox::Ok)->setEnabled(false);
     else
         ui->buttonBox->button(QDialogButtonBox::Ok)->setEnabled(true);
+
+    updateTxSupportState();
+}
+
+void CIoConfig::txDevstrChanged(const QString &text)
+{
+    (void)text;
+    updateTxSupportState();
+}
+
+void CIoConfig::txEnableToggled(bool checked)
+{
+    if (ui->txEnableCheckBox->isEnabled())
+        m_userTxEnabled = checked;
+    updateTxSupportState();
 }
 
 /**
@@ -764,6 +882,8 @@ void CIoConfig::onScanButtonClicked()
     CIoConfig::getDeviceList(*m_devList);
     updateInDev(m_settings, *m_devList);
     updateOutDev();
+    updateInAudioDev();
+    updateTxSupportState();
 }
 
 /** Convert a combo box index to decimation. */

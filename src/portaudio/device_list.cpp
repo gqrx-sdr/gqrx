@@ -115,6 +115,22 @@ void portaudio_device_list::add_source(unsigned int idx, string name, string des
     d_sources.push_back(portaudio_device(idx, name, desc));
 }
 
+PaDeviceIndex portaudio_device_list::get_input_device_index(const string name) const
+{
+    vector<portaudio_device>::const_iterator it;
+
+    if (name.empty())
+        return -1;
+
+    for (it = d_sources.begin(); it < d_sources.end(); it++)
+    {
+        if (it->get_name() == name)
+            return it->get_index();
+    }
+
+    return -1;
+}
+
 PaDeviceIndex portaudio_device_list::get_output_device_index(const string name) const
 {
     vector<portaudio_device>::const_iterator      it;

@@ -100,6 +100,10 @@ target_link_libraries(${PROJECT_NAME}
     ${PORTAUDIO_LIBRARIES}
 )
 
+if(SoapySDR_FOUND)
+    target_link_libraries(${PROJECT_NAME} ${SoapySDR_LIBRARIES})
+endif()
+
 if(NOT Gnuradio_VERSION VERSION_LESS "3.10")
     target_link_libraries(${PROJECT_NAME}
         gnuradio::gnuradio-analog

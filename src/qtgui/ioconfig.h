@@ -54,6 +54,8 @@ private slots:
     void saveConfig();
     void inputDeviceSelected(int index);
     void inputDevstrChanged(const QString &text);
+    void txDevstrChanged(const QString &text);
+    void txEnableToggled(bool checked);
     void inputRateChanged(const QString &text);
     void decimationChanged(int index);
     void onScanButtonClicked();
@@ -63,6 +65,8 @@ private:
     void updateDecimations(void);
     void updateInDev(const QSettings *settings, const std::map<QString, QVariant> &devList);
     void updateOutDev();
+    void updateInAudioDev();
+    void updateTxSupportState();
     int  idx2decim(int idx) const;
     int  decim2idx(int decim) const;
     static std::string escapeDevstr(std::string devstr);
@@ -72,13 +76,17 @@ private:
     QSettings      *m_settings;
     QPushButton    *m_scanButton;
     std::map<QString, QVariant> *m_devList; // will point to devList from constructor
+    bool            m_userTxEnabled;
 
 #ifdef WITH_PULSEAUDIO
     vector<pa_device>           outDevList;
+    vector<pa_device>           inAudioDevList;
 #elif WITH_PORTAUDIO
     vector<portaudio_device>    outDevList;
+    vector<portaudio_device>    inAudioDevList;
 #elif defined(Q_OS_DARWIN)
     vector<osxaudio_device>     outDevList;
+    vector<osxaudio_device>     inAudioDevList;
 #endif
 
 };

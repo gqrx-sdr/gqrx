@@ -57,10 +57,13 @@ jobs:
         run: |
           mkdir build
           cd build
-          cmake -DLINUX_AUDIO_BACKEND:STRING=${{ matrix.backend }} ..
+          cmake -DLINUX_AUDIO_BACKEND:STRING=${{ matrix.backend }} -DGQRX_BUILD_TESTS=ON ..
       - name: Compile
         working-directory: build
         run: make -j4
+      - name: Run unit tests
+        working-directory: build
+        run: ctest --output-on-failure
       - name: Validate desktop entry
         run: desktop-file-validate dk.gqrx.gqrx.desktop
       - name: Validate appstream metadata

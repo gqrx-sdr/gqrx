@@ -381,6 +381,7 @@
      </property>
     </widget>
     <addaction name="actionDSP"/>
+    <addaction name="actionPTT"/>
     <addaction name="separator"/>
     <addaction name="actionIoConfig"/>
     <addaction name="actionLoadSettings"/>
@@ -421,6 +422,8 @@
     <addaction name="actionAFSK1200"/>
     <addaction name="separator"/>
     <addaction name="actionDX_Cluster"/>
+    <addaction name="separator"/>
+    <addaction name="actionEnableTx"/>
    </widget>
    <addaction name="menu_File"/>
    <addaction name="menu_Tools"/>
@@ -438,6 +441,7 @@
     <bool>false</bool>
    </attribute>
    <addaction name="actionDSP"/>
+   <addaction name="actionPTT"/>
    <addaction name="separator"/>
    <addaction name="actionIoConfig"/>
    <addaction name="actionLoadSettings"/>
@@ -730,6 +734,41 @@
    </property>
    <property name="shortcut">
     <string>Ctrl+C</string>
+   </property>
+  </action>
+  <action name="actionPTT">
+   <property name="checkable">
+    <bool>true</bool>
+   </property>
+   <property name="icon">
+    <iconset resource="../../../resources/icons.qrc">
+     <normaloff>:/icons/icons/record.svg</normaloff>:/icons/icons/record.svg</iconset>
+   </property>
+   <property name="text">
+    <string>Transmit (PTT)</string>
+   </property>
+   <property name="toolTip">
+    <string>Toggle Push-To-Talk transmit (Ctrl+Shift+T)</string>
+   </property>
+   <property name="statusTip">
+    <string>Start/stop RF transmission</string>
+   </property>
+   <property name="shortcut">
+    <string>Ctrl+Shift+T</string>
+   </property>
+  </action>
+  <action name="actionEnableTx">
+   <property name="checkable">
+    <bool>true</bool>
+   </property>
+   <property name="checked">
+    <bool>true</bool>
+   </property>
+   <property name="text">
+    <string>Enable TX</string>
+   </property>
+   <property name="toolTip">
+    <string>Enable or disable TX support and hide all TX GUI elements when unchecked</string>
    </property>
   </action>
  </widget>

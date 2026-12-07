@@ -39,6 +39,7 @@
 #include "qtgui/dockfft.h"
 #include "qtgui/dockbookmarks.h"
 #include "qtgui/dockrds.h"
+#include "qtgui/docktx.h"
 #include "qtgui/afsk1200win.h"
 #include "qtgui/iq_tool.h"
 #include "qtgui/dxc_options.h"
@@ -46,6 +47,7 @@
 #include "applications/gqrx/recentconfig.h"
 #include "applications/gqrx/remote_control.h"
 #include "applications/gqrx/receiver.h"
+#include "applications/gqrx/transmitter.h"
 
 namespace Ui {
     class MainWindow;  /*! The main window UI */
@@ -104,6 +106,7 @@ private:
     DockFft        *uiDockFft;
     DockBookmarks  *uiDockBookmarks;
     DockRDS        *uiDockRDS;
+    DockTx         *uiDockTx;
 
     CIqTool        *iq_tool;
     DXCOptions     *dxc_options;
@@ -123,6 +126,8 @@ private:
     bool     d_frame_drop;
 
     receiver *rx;
+    transmitter *tx;
+    bool d_cw_auto_ptt{};
 
     RemoteControl *remote;
 
@@ -138,6 +143,8 @@ private:
     void updateFrequencyRange();
     void updateDeltaAndCenter();
     void updateGainStages(bool read_from_device);
+    void updateTxVisibility();
+    void updateTxFrequency();
     void showSimpleTextFile(const QString &resource_path,
                             const QString &window_title);
     /* key shortcuts */
@@ -145,6 +152,7 @@ private:
     void rxOffsetZeroShortcut();
     void toggleFreezeShortcut();
     void toggleMarkers();
+    void escapeUnkeyShortcut();
 
 private slots:
     /* RecentConfig */
@@ -226,8 +234,25 @@ private slots:
     /* DXC Spots */
     void updateClusterSpots();
 
+    /* Transmitter / PTT */
+    void setPtt(bool on);
+    void setTxSplit(bool enabled);
+    void setTxSplitFreq(qint64 freq_hz);
+    void setTxRfPower(float power_0_to_1);
+    void setTxMicGain(float gain_db);
+    void setTxGain(const QString& name, double gain);
+    void setTxAntenna(const QString& antenna);
+    void setTxInputSource(int src);
+    void setTxToneMode(int mode);
+    void setTxCtcssFreq(float tone_hz);
+    void setTxDcsCode(int octal_code, bool inverted);
+    void setTxCwWpm(int wpm);
+    void sendTxCwText(const QString& text);
+
     /* menu and toolbar actions */
     void on_actionDSP_triggered(bool checked);
+    void on_actionPTT_triggered(bool checked);
+    void on_actionEnableTx_triggered(bool checked);
     int  on_actionIoConfig_triggered();
     void on_actionLoadSettings_triggered();
     void on_actionSaveSettings_triggered();

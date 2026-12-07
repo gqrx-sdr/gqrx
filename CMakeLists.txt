@@ -147,6 +147,15 @@ endif()
 
 find_package(Volk)
 
+# SoapySDR headers are optional. When present they are used to verify that a
+# soapy= device really exposes a TX channel before TX is offered in the GUI.
+find_package(SoapySDR QUIET)
+if(SoapySDR_FOUND)
+    message(STATUS "SoapySDR found: TX channel verification for soapy= devices enabled")
+    add_definitions(-DHAVE_SOAPYSDR)
+    include_directories(${SoapySDR_INCLUDE_DIRS})
+endif()
+
 # Pass the GNU Radio version as 0xMMNNPP BCD.
 math(EXPR GNURADIO_BCD_VERSION
     "(${Gnuradio_VERSION_MAJOR} / 10) << 20 |
@@ -273,6 +282,13 @@ install(FILES resources/icons/dk.gqrx.gqrx.svg DESTINATION share/icons/hicolor/s
 
 # Add subdirectories
 add_subdirectory(src)
+
+# Unit tests (optional)
+option(GQRX_BUILD_TESTS "Build unit tests" OFF)
+if(GQRX_BUILD_TESTS)
+    enable_testing()
+    add_subdirectory(tests)
+endif()
 
 # uninstall target
 # https://cmake.org/Wiki/CMake_FAQ#Can_I_do_.22make_uninstall.22_with_CMake.3F

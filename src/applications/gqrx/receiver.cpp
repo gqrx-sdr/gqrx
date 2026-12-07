@@ -72,6 +72,13 @@ receiver::receiver(const std::string input_device,
       d_iq_rev(false),
       d_dc_cancel(false),
       d_iq_balance(false),
+      d_af_gain_db(DEFAULT_AUDIO_GAIN),
+      d_tx_muted(false),
+      d_released_for_tx(false),
+      d_was_running_tx(false),
+      d_auto_gain(false),
+      d_freq_corr_ppm(0.0),
+      d_analog_bw(0.0),
       d_demod(RX_DEMOD_OFF)
 {
 
@@ -311,7 +318,9 @@ void receiver::set_antenna(const std::string &antenna)
 {
     if (!antenna.empty())
     {
-        src->set_antenna(antenna);
+        d_antenna = antenna;
+        if (!d_released_for_tx)
+            src->set_antenna(antenna);
     }
 }
 
@@ -538,7 +547,8 @@ receiver::status receiver::set_rf_freq(double freq_hz)
 {
     d_rf_freq = freq_hz;
 
-    src->set_center_freq(d_rf_freq);
+    if (!d_released_for_tx)
+        src->set_center_freq(d_rf_freq);
     // FIXME: read back frequency?
 
     return STATUS_OK;
@@ -551,7 +561,8 @@ receiver::status receiver::set_rf_freq(double freq_hz)
  */
 double receiver::get_rf_freq(void)
 {
-    d_rf_freq = src->get_center_freq();
+    if (!d_released_for_tx)
+        d_rf_freq = src->get_center_freq();
 
     return d_rf_freq;
 }
@@ -615,13 +626,20 @@ receiver::status receiver::get_gain_range(std::string &name, double *start,
 
 receiver::status receiver::set_gain(std::string name, double value)
 {
-    src->set_gain(value, name);
+    d_saved_gains[name] = value;
+    if (!d_released_for_tx)
+        src->set_gain(value, name);
 
     return STATUS_OK;
 }
 
 double receiver::get_gain(std::string name) const
 {
+    if (d_released_for_tx)
+    {
+        auto it = d_saved_gains.find(name);
+        return (it != d_saved_gains.end()) ? it->second : 0.0;
+    }
     return src->get_gain(name);
 }
 
@@ -633,7 +651,9 @@ double receiver::get_gain(std::string name) const
  */
 receiver::status receiver::set_auto_gain(bool automatic)
 {
-    src->set_gain_mode(automatic);
+    d_auto_gain = automatic;
+    if (!d_released_for_tx)
+        src->set_gain_mode(automatic);
 
     return STATUS_OK;
 }
@@ -716,7 +736,9 @@ receiver::status receiver::set_filter(double low, double high, filter_shape shap
 
 receiver::status receiver::set_freq_corr(double ppm)
 {
-    src->set_freq_corr(ppm);
+    d_freq_corr_ppm = ppm;
+    if (!d_released_for_tx)
+        src->set_freq_corr(ppm);
 
     return STATUS_OK;
 }
@@ -985,13 +1007,135 @@ receiver::status receiver::set_af_gain(float gain_db)
 {
     float k;
 
+    d_af_gain_db = gain_db;
     /* convert dB to factor */
-    k = powf(10.0f, gain_db / 20.0f);
+    k = d_tx_muted ? 0.0f : powf(10.0f, gain_db / 20.0f);
     //std::cout << "G:" << gain_db << "dB / K:" << k << std::endl;
     audio_gain0->set_k(k);
     audio_gain1->set_k(k);
 
     return STATUS_OK;
+}
+
+void receiver::set_tx_mute(bool muted)
+{
+    d_tx_muted = muted;
+    float k = d_tx_muted ? 0.0f : powf(10.0f, d_af_gain_db / 20.0f);
+    audio_gain0->set_k(k);
+    audio_gain1->set_k(k);
+}
+
+void receiver::release_device_for_tx()
+{
+    if (d_released_for_tx || input_devstr.empty())
+        return;
+
+    // Snapshot active hardware gains and bandwidth before releasing the source handle.
+    d_analog_bw = src->get_bandwidth();
+    for (const std::string &gname : src->get_gain_names())
+        d_saved_gains[gname] = src->get_gain(gname);
+
+    d_was_running_tx = d_running;
+    if (d_running)
+    {
+        tb->stop();
+        tb->wait();
+        d_running = false;
+    }
+
+    if (d_decim >= 2)
+    {
+        tb->disconnect(src, 0, input_decim, 0);
+        tb->disconnect(input_decim, 0, iq_swap, 0);
+    }
+    else
+    {
+        tb->disconnect(src, 0, iq_swap, 0);
+    }
+
+    // Replace with dummy zero-file source so the previous osmosdr::source destructor
+    // runs immediately (closing half-duplex USB handles such as libhackrf) while keeping src non-null.
+    src.reset();
+    src = osmosdr::source::make("file=" + escape_filename(get_zero_file()) +
+                                ",freq=428e6,rate=96000,repeat=true,throttle=true");
+    if (d_decim >= 2)
+    {
+        tb->connect(src, 0, input_decim, 0);
+        tb->connect(input_decim, 0, iq_swap, 0);
+    }
+    else
+    {
+        tb->connect(src, 0, iq_swap, 0);
+    }
+
+    d_released_for_tx = true;
+}
+
+void receiver::resume_device_after_tx()
+{
+    if (!d_released_for_tx)
+        return;
+
+    const double saved_rate = d_input_rate;
+    const double saved_freq = d_rf_freq;
+
+    if (d_decim >= 2)
+    {
+        tb->disconnect(src, 0, input_decim, 0);
+        tb->disconnect(input_decim, 0, iq_swap, 0);
+    }
+    else
+    {
+        tb->disconnect(src, 0, iq_swap, 0);
+    }
+    src.reset();
+
+    try
+    {
+        src = osmosdr::source::make(input_devstr);
+    }
+    catch (std::exception &x)
+    {
+        qWarning() << "Failed to reacquire RX device after TX:" << x.what();
+        src = osmosdr::source::make("file=" + escape_filename(get_zero_file()) +
+                                    ",freq=428e6,rate=96000,repeat=true,throttle=true");
+    }
+
+    d_released_for_tx = false;
+
+    if (d_decim >= 2)
+    {
+        tb->connect(src, 0, input_decim, 0);
+        tb->connect(input_decim, 0, iq_swap, 0);
+    }
+    else
+    {
+        tb->connect(src, 0, iq_swap, 0);
+    }
+
+    if (saved_rate > 0.0)
+        set_input_rate(saved_rate);
+    set_rf_freq(saved_freq);
+    if (d_freq_corr_ppm != 0.0)
+        src->set_freq_corr(d_freq_corr_ppm);
+    if (d_analog_bw > 0.0)
+        src->set_bandwidth(d_analog_bw);
+    if (!d_antenna.empty())
+        src->set_antenna(d_antenna);
+    src->set_dc_offset_mode(d_dc_cancel ? 2 : 0);
+    src->set_iq_balance_mode(d_iq_balance ? 2 : 0);
+    src->set_gain_mode(d_auto_gain);
+    if (!d_auto_gain)
+    {
+        for (const auto &kv : d_saved_gains)
+            src->set_gain(kv.second, kv.first);
+    }
+
+    if (d_was_running_tx)
+    {
+        tb->start();
+        d_running = true;
+    }
 }
 
 
