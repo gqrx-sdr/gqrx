@@ -30,11 +30,13 @@
 #include <gnuradio/blocks/wavfile_source.h>
 #include <gnuradio/top_block.h>
 #include <osmosdr/source.h>
+#include <memory>
 #include <string>
 
 #include "dsp/correct_iq_cc.h"
 #include "dsp/downconverter.h"
 #include "dsp/filter/fir_decim.h"
+#include "dsp/iq_bridge.h"
 #include "dsp/rx_noise_blanker_cc.h"
 #include "dsp/rx_filter.h"
 #include "dsp/rx_meter.h"
@@ -231,9 +233,15 @@ public:
 
 private:
     void        connect_all(rx_chain type);
+    void        stop_dsp();
+    void        start_dsp();
+    void        lock_dsp();
+    void        unlock_dsp();
+    static size_t calc_fifo_capacity(double rate);
 
 private:
     bool        d_running;          /*!< Whether receiver is running or not. */
+    bool        d_src_running;      /*!< Whether the I/Q source top block is running. */
     double      d_input_rate;       /*!< Input sample rate. */
     double      d_decim_rate;       /*!< Rate after decimation (input_rate / decim) */
     double      d_quad_rate;        /*!< Quadrature rate (after down-conversion) */
@@ -255,9 +263,13 @@ private:
 
     rx_demod    d_demod;       /*!< Current demodulator. */
 
-    gr::top_block_sptr         tb;        /*!< The GNU Radio top block. */
+    std::shared_ptr<iq_bridge_fifo> iq_fifo; /*!< Thread-safe ring buffer decoupling source and DSP graphs. */
+    gr::top_block_sptr              src_tb;  /*!< Dedicated GNU Radio top block for the hardware/file I/Q source. */
+    gr::top_block_sptr              tb;      /*!< GNU Radio top block for DSP and audio sinks. */
 
     osmosdr::source::sptr     src;       /*!< Real time I/Q source. */
+    iq_bridge_sink_c_sptr     iq_bridge_sink; /*!< Bridge sink inside src_tb. */
+    iq_bridge_source_c_sptr   iq_bridge_src;  /*!< Bridge source inside tb. */
     fir_decim_cc_sptr         input_decim;      /*!< Input decimator. */
     receiver_base_cf_sptr     rx;        /*!< receiver. */
 

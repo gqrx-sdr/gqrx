@@ -20,9 +20,11 @@
  * the Free Software Foundation, Inc., 51 Franklin Street,
  * Boston, MA 02110-1301, USA.
  */
+#include <algorithm>
 #include <cmath>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <sstream>
 #include <QDebug>
 
@@ -50,6 +52,14 @@
 #define WAV_FILE_GAIN 0.5
 #define TARGET_QUAD_RATE 1e6
 
+size_t receiver::calc_fifo_capacity(double rate)
+{
+    if (rate <= 0.0)
+        return 65536;
+    const size_t samples = static_cast<size_t>(rate * 0.15);
+    return std::max<size_t>(65536, std::min<size_t>(1048576, samples));
+}
+
 /**
  * @brief Public constructor.
  * @param input_device Input device specifier.
@@ -60,6 +70,7 @@ receiver::receiver(const std::string input_device,
                    const std::string audio_device,
                    unsigned int decimation)
     : d_running(false),
+      d_src_running(false),
       d_input_rate(96000.0),
       d_audio_rate(48000),
       d_decim(decimation),
@@ -75,6 +86,7 @@ receiver::receiver(const std::string input_device,
       d_demod(RX_DEMOD_OFF)
 {
 
+    src_tb = gr::make_top_block("gqrx_src");
     tb = gr::make_top_block("gqrx");
 
     if (input_device.empty())
@@ -86,6 +98,11 @@ receiver::receiver(const std::string input_device,
         input_devstr = input_device;
         src = osmosdr::source::make(input_device);
     }
+
+    iq_fifo = std::make_shared<iq_bridge_fifo>(calc_fifo_capacity(d_input_rate));
+    iq_bridge_sink = make_iq_bridge_sink_c(iq_fifo);
+    iq_bridge_src = make_iq_bridge_source_c(iq_fifo);
+    src_tb->connect(src, 0, iq_bridge_sink, 0);
 
     // input decimator
     if (d_decim >= 2)
@@ -150,7 +167,7 @@ receiver::receiver(const std::string input_device,
 
 receiver::~receiver()
 {
-    tb->stop();
+    stop();
 }
 
 
@@ -159,7 +176,21 @@ void receiver::start()
 {
     if (!d_running)
     {
+        iq_fifo->reset();
         tb->start();
+        try
+        {
+            src_tb->start();
+        }
+        catch (...)
+        {
+            iq_fifo->set_abort(true);
+            tb->stop();
+            tb->wait();
+            iq_fifo->reset();
+            throw;
+        }
+        d_src_running = true;
         d_running = true;
     }
 }
@@ -169,10 +200,50 @@ void receiver::stop()
 {
     if (d_running)
     {
+        iq_fifo->set_abort(true);
         tb->stop();
         tb->wait(); // If the graph is needed to run again, wait() must be called after stop
+        if (d_src_running)
+        {
+            src_tb->stop();
+            src_tb->wait();
+            d_src_running = false;
+        }
+        iq_fifo->reset();
         d_running = false;
     }
+}
+
+void receiver::stop_dsp()
+{
+    if (d_running)
+    {
+        iq_fifo->set_abort(true);
+        tb->stop();
+        tb->wait();
+        iq_fifo->set_abort(false);
+    }
+}
+
+void receiver::start_dsp()
+{
+    if (d_running)
+    {
+        iq_fifo->set_abort(false);
+        tb->start();
+    }
+}
+
+void receiver::lock_dsp()
+{
+    iq_fifo->set_abort(true);
+    tb->lock();
+    iq_fifo->set_abort(false);
+}
+
+void receiver::unlock_dsp()
+{
+    tb->unlock();
 }
 
 /**
@@ -192,32 +263,25 @@ void receiver::set_input_device(const std::string device)
 
     input_devstr = device;
 
-    // tb->lock() can hang occasionally
-    if (d_running)
+    const bool was_src_running = d_src_running;
+    if (d_src_running)
     {
-        tb->stop();
-        tb->wait();
+        src_tb->stop();
+        src_tb->wait();
+        d_src_running = false;
     }
 
-    if (d_decim >= 2)
-    {
-        tb->disconnect(src, 0, input_decim, 0);
-        tb->disconnect(input_decim, 0, iq_swap, 0);
-    }
-    else
-    {
-        tb->disconnect(src, 0, iq_swap, 0);
-    }
+    src_tb->disconnect(src, 0, iq_bridge_sink, 0);
 
 #if GNURADIO_VERSION < 0x030802
     //Work around GNU Radio bug #3184
     //temporarily connect dummy source to ensure that previous device is closed
     src = osmosdr::source::make("file="+escape_filename(get_zero_file())+",freq=428e6,rate=96000,repeat=true,throttle=true");
-    tb->connect(src, 0, iq_swap, 0);
-    tb->start();
-    tb->stop();
-    tb->wait();
-    tb->disconnect(src, 0, iq_swap, 0);
+    src_tb->connect(src, 0, iq_bridge_sink, 0);
+    src_tb->start();
+    src_tb->stop();
+    src_tb->wait();
+    src_tb->disconnect(src, 0, iq_bridge_sink, 0);
 #else
     src.reset();
 #endif
@@ -232,21 +296,26 @@ void receiver::set_input_device(const std::string device)
         src = osmosdr::source::make("file="+escape_filename(get_zero_file())+",freq=428e6,rate=96000,repeat=true,throttle=true");
     }
 
-    if(src->get_sample_rate() != 0)
-        set_input_rate(src->get_sample_rate());
-
-    if (d_decim >= 2)
+    double new_rate = 0.0;
+    try
     {
-        tb->connect(src, 0, input_decim, 0);
-        tb->connect(input_decim, 0, iq_swap, 0);
+        new_rate = src->get_sample_rate();
     }
-    else
+    catch (const std::exception &e)
     {
-        tb->connect(src, 0, iq_swap, 0);
+        std::cerr << "Error reading RX sample rate: " << e.what() << std::endl;
     }
+    if (new_rate != 0.0)
+        set_input_rate(new_rate);
 
-    if (d_running)
-        tb->start();
+    src_tb->connect(src, 0, iq_bridge_sink, 0);
+    iq_fifo->clear();
+
+    if (was_src_running)
+    {
+        src_tb->start();
+        d_src_running = true;
+    }
 
     if (error != "")
     {
@@ -267,7 +336,7 @@ void receiver::set_output_device(const std::string device)
 
     output_devstr = device;
 
-    tb->lock();
+    lock_dsp();
 
     if (d_demod != RX_DEMOD_OFF)
     {
@@ -291,10 +360,10 @@ void receiver::set_output_device(const std::string device)
             tb->connect(audio_gain1, 0, audio_snk, 1);
         }
 
-        tb->unlock();
+        unlock_dsp();
 
     } catch (std::exception &x) {
-        tb->unlock();
+        unlock_dsp();
         // handle problems on non-freeing devices
         throw x;
     }
@@ -303,7 +372,15 @@ void receiver::set_output_device(const std::string device)
 /** Get a list of available antenna connectors. */
 std::vector<std::string> receiver::get_antennas(void) const
 {
-    return src->get_antennas();
+    try
+    {
+        return src->get_antennas();
+    }
+    catch (const std::exception &e)
+    {
+        std::cerr << "Error getting RX antennas: " << e.what() << std::endl;
+        return {};
+    }
 }
 
 /** Select antenna connector. */
@@ -311,7 +388,14 @@ void receiver::set_antenna(const std::string &antenna)
 {
     if (!antenna.empty())
     {
-        src->set_antenna(antenna);
+        try
+        {
+            src->set_antenna(antenna);
+        }
+        catch (const std::exception &e)
+        {
+            std::cerr << "Error setting RX antenna: " << e.what() << std::endl;
+        }
     }
 }
 
@@ -323,22 +407,46 @@ void receiver::set_antenna(const std::string &antenna)
  */
 double receiver::set_input_rate(double rate)
 {
-    double  current_rate;
+    double  current_rate = 0.0;
     bool    rate_has_changed;
 
-    current_rate = src->get_sample_rate();
+    try
+    {
+        current_rate = src->get_sample_rate();
+    }
+    catch (const std::exception &e)
+    {
+        std::cerr << "Error reading RX input rate: " << e.what() << std::endl;
+    }
+
     rate_has_changed = !(rate == current_rate ||
             std::abs(rate - current_rate) < std::abs(std::min(rate, current_rate))
             * std::numeric_limits<double>::epsilon());
 
-    tb->lock();
-    try
+    bool paused_src = false;
+    if (d_src_running && rate_has_changed)
     {
-        d_input_rate = src->set_sample_rate(rate);
+        src_tb->stop();
+        src_tb->wait();
+        d_src_running = false;
+        paused_src = true;
     }
-    catch (std::runtime_error &e)
+
+    if (rate_has_changed || current_rate == 0.0)
     {
-        d_input_rate = 0;
+        try
+        {
+            d_input_rate = src->set_sample_rate(rate);
+        }
+        catch (const std::exception &e)
+        {
+            std::cerr << "Error setting RX input rate: " << e.what() << std::endl;
+            d_input_rate = 0;
+        }
+    }
+    else
+    {
+        d_input_rate = current_rate;
     }
 
     if (d_input_rate == 0)
@@ -356,6 +464,10 @@ double receiver::set_input_rate(double rate)
         d_input_rate = rate;
     }
 
+    lock_dsp();
+    iq_fifo->set_capacity(calc_fifo_capacity(d_input_rate));
+    if (rate_has_changed)
+        iq_fifo->clear();
     d_decim_rate = d_input_rate / (double)d_decim;
     d_ddc_decim = std::max(1, (int)(d_decim_rate / TARGET_QUAD_RATE));
     d_quad_rate = d_decim_rate / d_ddc_decim;
@@ -363,7 +475,13 @@ double receiver::set_input_rate(double rate)
     ddc->set_decim_and_samp_rate(d_ddc_decim, d_decim_rate);
     rx->set_quad_rate(d_quad_rate);
     iq_fft->set_quad_rate(d_decim_rate);
-    tb->unlock();
+    unlock_dsp();
+
+    if (paused_src)
+    {
+        src_tb->start();
+        d_src_running = true;
+    }
 
     return d_input_rate;
 }
@@ -374,20 +492,16 @@ unsigned int receiver::set_input_decim(unsigned int decim)
     if (decim == d_decim)
         return d_decim;
 
-    if (d_running)
-    {
-        tb->stop();
-        tb->wait();
-    }
+    stop_dsp();
 
     if (d_decim >= 2)
     {
-        tb->disconnect(src, 0, input_decim, 0);
+        tb->disconnect(iq_bridge_src, 0, input_decim, 0);
         tb->disconnect(input_decim, 0, iq_swap, 0);
     }
     else
     {
-        tb->disconnect(src, 0, iq_swap, 0);
+        tb->disconnect(iq_bridge_src, 0, iq_swap, 0);
     }
 
     input_decim.reset();
@@ -423,21 +537,29 @@ unsigned int receiver::set_input_decim(unsigned int decim)
 
     if (d_decim >= 2)
     {
-        tb->connect(src, 0, input_decim, 0);
+        tb->connect(iq_bridge_src, 0, input_decim, 0);
         tb->connect(input_decim, 0, iq_swap, 0);
     }
     else
     {
-        tb->connect(src, 0, iq_swap, 0);
+        tb->connect(iq_bridge_src, 0, iq_swap, 0);
     }
 
 #ifdef CUSTOM_AIRSPY_KERNELS
     if (input_devstr.find("airspy") != std::string::npos)
-        src->set_bandwidth(d_decim_rate);
+    {
+        try
+        {
+            src->set_bandwidth(d_decim_rate);
+        }
+        catch (const std::exception &e)
+        {
+            std::cerr << "Error setting RX bandwidth: " << e.what() << std::endl;
+        }
+    }
 #endif
 
-    if (d_running)
-        tb->start();
+    start_dsp();
 
     return d_decim;
 }
@@ -449,13 +571,29 @@ unsigned int receiver::set_input_decim(unsigned int decim)
  */
 double receiver::set_analog_bandwidth(double bw)
 {
-    return src->set_bandwidth(bw);
+    try
+    {
+        return src->set_bandwidth(bw);
+    }
+    catch (const std::exception &e)
+    {
+        std::cerr << "Error setting RX analog bandwidth: " << e.what() << std::endl;
+        return 0.0;
+    }
 }
 
 /** Get current analog bandwidth. */
 double receiver::get_analog_bandwidth(void) const
 {
-    return src->get_bandwidth();
+    try
+    {
+        return src->get_bandwidth();
+    }
+    catch (const std::exception &e)
+    {
+        std::cerr << "Error getting RX analog bandwidth: " << e.what() << std::endl;
+        return 0.0;
+    }
 }
 
 /** Set I/Q reversed. */
@@ -538,8 +676,15 @@ receiver::status receiver::set_rf_freq(double freq_hz)
 {
     d_rf_freq = freq_hz;
 
-    src->set_center_freq(d_rf_freq);
-    // FIXME: read back frequency?
+    try
+    {
+        src->set_center_freq(d_rf_freq);
+    }
+    catch (const std::exception &e)
+    {
+        std::cerr << "Error setting RX RF frequency: " << e.what() << std::endl;
+        return STATUS_ERROR;
+    }
 
     return STATUS_OK;
 }
@@ -551,7 +696,14 @@ receiver::status receiver::set_rf_freq(double freq_hz)
  */
 double receiver::get_rf_freq(void)
 {
-    d_rf_freq = src->get_center_freq();
+    try
+    {
+        d_rf_freq = src->get_center_freq();
+    }
+    catch (const std::exception &e)
+    {
+        std::cerr << "Error getting RX RF frequency: " << e.what() << std::endl;
+    }
 
     return d_rf_freq;
 }
@@ -567,7 +719,15 @@ receiver::status receiver::get_rf_range(double *start, double *stop, double *ste
 {
     osmosdr::freq_range_t range;
 
-    range = src->get_freq_range();
+    try
+    {
+        range = src->get_freq_range();
+    }
+    catch (const std::exception &e)
+    {
+        std::cerr << "Error getting RX frequency range: " << e.what() << std::endl;
+        return STATUS_ERROR;
+    }
 
     // currently range is empty for all but E4000
     if (!range.empty())
@@ -588,7 +748,15 @@ receiver::status receiver::get_rf_range(double *start, double *stop, double *ste
 /** Get the names of available gain stages. */
 std::vector<std::string> receiver::get_gain_names()
 {
-    return src->get_gain_names();
+    try
+    {
+        return src->get_gain_names();
+    }
+    catch (const std::exception &e)
+    {
+        std::cerr << "Error getting RX gain names: " << e.what() << std::endl;
+        return {};
+    }
 }
 
 /**
@@ -605,7 +773,19 @@ receiver::status receiver::get_gain_range(std::string &name, double *start,
 {
     osmosdr::gain_range_t range;
 
-    range = src->get_gain_range(name);
+    try
+    {
+        range = src->get_gain_range(name);
+    }
+    catch (const std::exception &e)
+    {
+        std::cerr << "Error getting RX gain range: " << e.what() << std::endl;
+        *start = 0.0;
+        *stop  = 0.0;
+        *step  = 0.0;
+        return STATUS_ERROR;
+    }
+
     *start = range.start();
     *stop  = range.stop();
     *step  = range.step();
@@ -615,14 +795,30 @@ receiver::status receiver::get_gain_range(std::string &name, double *start,
 
 receiver::status receiver::set_gain(std::string name, double value)
 {
-    src->set_gain(value, name);
+    try
+    {
+        src->set_gain(value, name);
+    }
+    catch (const std::exception &e)
+    {
+        std::cerr << "Error setting RX gain: " << e.what() << std::endl;
+        return STATUS_ERROR;
+    }
 
     return STATUS_OK;
 }
 
 double receiver::get_gain(std::string name) const
 {
-    return src->get_gain(name);
+    try
+    {
+        return src->get_gain(name);
+    }
+    catch (const std::exception &e)
+    {
+        std::cerr << "Error getting RX gain: " << e.what() << std::endl;
+        return 0.0;
+    }
 }
 
 /**
@@ -633,7 +829,15 @@ double receiver::get_gain(std::string name) const
  */
 receiver::status receiver::set_auto_gain(bool automatic)
 {
-    src->set_gain_mode(automatic);
+    try
+    {
+        src->set_gain_mode(automatic);
+    }
+    catch (const std::exception &e)
+    {
+        std::cerr << "Error setting RX AGC mode: " << e.what() << std::endl;
+        return STATUS_ERROR;
+    }
 
     return STATUS_OK;
 }
@@ -716,7 +920,15 @@ receiver::status receiver::set_filter(double low, double high, filter_shape shap
 
 receiver::status receiver::set_freq_corr(double ppm)
 {
-    src->set_freq_corr(ppm);
+    try
+    {
+        src->set_freq_corr(ppm);
+    }
+    catch (const std::exception &e)
+    {
+        std::cerr << "Error setting RX frequency correction: " << e.what() << std::endl;
+        return STATUS_ERROR;
+    }
 
     return STATUS_OK;
 }
@@ -869,12 +1081,7 @@ receiver::status receiver::set_demod(rx_demod demod, bool force)
     if (!force && (demod == d_demod))
         return ret;
 
-    // tb->lock() seems to hang occasionally
-    if (d_running)
-    {
-        tb->stop();
-        tb->wait();
-    }
+    stop_dsp();
 
     tb->disconnect_all();
 
@@ -931,8 +1138,7 @@ receiver::status receiver::set_demod(rx_demod demod, bool force)
 
     d_demod = demod;
 
-    if (d_running)
-        tb->start();
+    start_dsp();
 
     return ret;
 }
@@ -1041,12 +1247,12 @@ receiver::status receiver::start_audio_recording(const std::string filename)
         return STATUS_ERROR;
     }
 
-    tb->lock();
+    lock_dsp();
     tb->connect(rx, 0, wav_gain0, 0);
     tb->connect(rx, 1, wav_gain1, 0);
     tb->connect(wav_gain0, 0, wav_sink, 0);
     tb->connect(wav_gain1, 0, wav_sink, 1);
-    tb->unlock();
+    unlock_dsp();
     d_recording_wav = true;
 
     std::cout << "Recording audio to " << filename << std::endl;
@@ -1072,7 +1278,7 @@ receiver::status receiver::stop_audio_recording()
     }
 
     // not strictly necessary to lock but I think it is safer
-    tb->lock();
+    lock_dsp();
     wav_sink->close();
     tb->disconnect(rx, 0, wav_gain0, 0);
     tb->disconnect(rx, 1, wav_gain1, 0);
@@ -1084,7 +1290,7 @@ receiver::status receiver::stop_audio_recording()
     tb->connect(ddc, 0, rx, 0);
     // End temporary workaround
 
-    tb->unlock();
+    unlock_dsp();
     wav_gain0.reset();
     wav_gain1.reset();
     wav_sink.reset();
@@ -1134,7 +1340,7 @@ receiver::status receiver::start_audio_playback(const std::string filename)
         return STATUS_ERROR;
     }
 
-    stop();
+    stop_dsp();
     /* route demodulator output to null sink */
     tb->disconnect(rx, 0, audio_gain0, 0);
     tb->disconnect(rx, 1, audio_gain1, 0);
@@ -1148,7 +1354,7 @@ receiver::status receiver::start_audio_playback(const std::string filename)
     tb->connect(wav_src, 0, audio_fft, 0);
     tb->connect(wav_src, 0, audio_udp_sink, 0);
     tb->connect(wav_src, 1, audio_udp_sink, 1);
-    start();
+    start_dsp();
 
     std::cout << "Playing audio from " << filename << std::endl;
 
@@ -1159,7 +1365,7 @@ receiver::status receiver::start_audio_playback(const std::string filename)
 receiver::status receiver::stop_audio_playback()
 {
     /* disconnect wav source and reconnect receiver */
-    stop();
+    stop_dsp();
     tb->disconnect(wav_src, 0, audio_gain0, 0);
     tb->disconnect(wav_src, 1, audio_gain1, 0);
     tb->disconnect(wav_src, 0, audio_fft, 0);
@@ -1172,7 +1378,7 @@ receiver::status receiver::stop_audio_playback()
     tb->connect(rx, 0, audio_fft, 0);  /** FIXME: other channel? */
     tb->connect(rx, 0, audio_udp_sink, 0);
     tb->connect(rx, 1, audio_udp_sink, 1);
-    start();
+    start_dsp();
 
     /* delete wav_src since we can not change file name */
     wav_src.reset();
@@ -1217,13 +1423,13 @@ receiver::status receiver::start_iq_recording(const std::string filename)
         return STATUS_ERROR;
     }
 
-    tb->lock();
+    lock_dsp();
     if (d_decim >= 2)
         tb->connect(input_decim, 0, iq_sink, 0);
     else
-        tb->connect(src, 0, iq_sink, 0);
+        tb->connect(iq_bridge_src, 0, iq_sink, 0);
     d_recording_iq = true;
-    tb->unlock();
+    unlock_dsp();
 
     return status;
 }
@@ -1236,15 +1442,15 @@ receiver::status receiver::stop_iq_recording()
         return STATUS_ERROR;
     }
 
-    tb->lock();
+    lock_dsp();
     iq_sink->close();
 
     if (d_decim >= 2)
         tb->disconnect(input_decim, 0, iq_sink, 0);
     else
-        tb->disconnect(src, 0, iq_sink, 0);
+        tb->disconnect(iq_bridge_src, 0, iq_sink, 0);
 
-    tb->unlock();
+    unlock_dsp();
     iq_sink.reset();
     d_recording_iq = false;
 
@@ -1259,18 +1465,27 @@ receiver::status receiver::seek_iq_file(long pos)
 {
     receiver::status status = STATUS_OK;
 
-    tb->lock();
+    src_tb->lock();
 
-    if (src->seek(pos, SEEK_SET))
+    try
     {
-        status = STATUS_OK;
+        if (src->seek(pos, SEEK_SET))
+        {
+            status = STATUS_OK;
+        }
+        else
+        {
+            status = STATUS_ERROR;
+        }
     }
-    else
+    catch (const std::exception &e)
     {
+        std::cerr << "Error seeking I/Q file: " << e.what() << std::endl;
         status = STATUS_ERROR;
     }
 
-    tb->unlock();
+    iq_fifo->clear();
+    src_tb->unlock();
 
     return status;
 }
@@ -1289,10 +1504,10 @@ receiver::status receiver::start_sniffer(unsigned int samprate, int buffsize)
 
     sniffer->set_buffer_size(buffsize);
     sniffer_rr = make_resampler_ff((float)samprate/(float)d_audio_rate);
-    tb->lock();
+    lock_dsp();
     tb->connect(rx, 0, sniffer_rr, 0);
     tb->connect(sniffer_rr, 0, sniffer, 0);
-    tb->unlock();
+    unlock_dsp();
     d_sniffer_active = true;
 
     return STATUS_OK;
@@ -1308,7 +1523,7 @@ receiver::status receiver::stop_sniffer()
         return STATUS_ERROR;
     }
 
-    tb->lock();
+    lock_dsp();
     tb->disconnect(rx, 0, sniffer_rr, 0);
 
     // Temporary workaround for https://github.com/gnuradio/gnuradio/issues/5436
@@ -1317,7 +1532,7 @@ receiver::status receiver::stop_sniffer()
     // End temporary workaround
 
     tb->disconnect(sniffer_rr, 0, sniffer, 0);
-    tb->unlock();
+    unlock_dsp();
     d_sniffer_active = false;
 
     /* delete resampler */
@@ -1337,8 +1552,8 @@ void receiver::connect_all(rx_chain type)
 {
     gr::basic_block_sptr b;
 
-    // Setup source
-    b = src;
+    // Setup source (fed from dedicated src_tb via iq_fifo)
+    b = iq_bridge_src;
 
     // Pre-processing
     if (d_decim >= 2)
@@ -1427,9 +1642,9 @@ void receiver::start_rds_decoder(void)
 {
     if (d_running)
     {
-        stop();
+        stop_dsp();
         rx->start_rds_decoder();
-        start();
+        start_dsp();
     }
     else
     {
@@ -1441,9 +1656,9 @@ void receiver::stop_rds_decoder(void)
 {
     if (d_running)
     {
-        stop();
+        stop_dsp();
         rx->stop_rds_decoder();
-        start();
+        start_dsp();
     }
     else
     {
