@@ -67,6 +67,7 @@ private:
 
     std::vector<float>    d_audio_taps;
     std::vector<float>    d_resamp_taps;
+    std::vector<float>    d_resamp2_taps;
     gr::basic_block_sptr  d_limiter;
     gr::basic_block_sptr  d_mod_output;
 

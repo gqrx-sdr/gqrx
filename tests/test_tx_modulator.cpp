@@ -58,11 +58,12 @@ static std::vector<float> make_tone(double freq_hz, double amplitude, double sec
     return samples;
 }
 
-static std::vector<gr_complex> run(tx_modulator::mode mode,
-                                   const std::vector<float> &input)
+static std::vector<gr_complex> run_at_rate(tx_modulator::mode mode,
+                                          const std::vector<float> &input,
+                                          double rf_rate)
 {
     auto source = gr::blocks::vector_source_f::make(input, false);
-    auto modulator = make_tx_modulator(mode, AUDIO_RATE, RF_RATE, DEVIATION);
+    auto modulator = make_tx_modulator(mode, AUDIO_RATE, rf_rate, DEVIATION);
     auto sink = gr::blocks::vector_sink_c::make();
 
     gr::top_block_sptr tb = gr::make_top_block("tx modulator test");
@@ -71,6 +72,12 @@ static std::vector<gr_complex> run(tx_modulator::mode mode,
     tb->run();
 
     return sink->data();
+}
+
+static std::vector<gr_complex> run(tx_modulator::mode mode,
+                                   const std::vector<float> &input)
+{
+    return run_at_rate(mode, input, RF_RATE);
 }
 
 static double mean_phase_increment(const std::vector<gr_complex> &samples,
@@ -170,6 +177,51 @@ static void test_ssb()
     check(usb_mag > 0.7 && usb_mag < 0.9, "SSB amplitude");
 }
 
+static void test_hardware_rates()
+{
+    const double rates[] = {2304000.0, 2500000.0};
+
+    for (double rate : rates)
+    {
+        const std::string label = std::to_string((long long)rate);
+
+        const std::vector<gr_complex> am = run_at_rate(tx_modulator::MODE_AM,
+                                                       make_tone(1000.0, 0.8, 0.25),
+                                                       rate);
+        check(!am.empty(), "AM produces output at " + label + " Hz");
+
+        const size_t start = (size_t)(0.08 * rate);
+        const size_t count = (size_t)(0.1 * rate);
+        double sum_mag = 0.0;
+
+        for (size_t i = start; i < start + count && i < am.size(); i++)
+            sum_mag += (double)std::abs(am[i]);
+
+        double mean_mag = sum_mag / (double)count;
+        std::printf("AM at %.0f Hz: mean=%.3f\n", rate, mean_mag);
+        check(mean_mag > 0.45 && mean_mag < 0.55,
+              "AM carrier level at " + label + " Hz");
+
+        const std::vector<gr_complex> nfm = run_at_rate(tx_modulator::MODE_NFM,
+                                                        make_tone(1000.0, 1.0, 0.25),
+                                                        rate);
+        check(!nfm.empty(), "NFM produces output at " + label + " Hz");
+
+        double max_dev = 0.0;
+        for (size_t i = start + 1; i < start + count && i < nfm.size(); i++)
+        {
+            double inc = (double)std::arg(nfm[i] * std::conj(nfm[i - 1]));
+            max_dev = std::max(max_dev, std::abs(inc));
+        }
+
+        const double expected = 2.0 * M_PI * DEVIATION / rate;
+        std::printf("NFM at %.0f Hz: max phase inc=%.5f (expected ~%.5f)\n",
+                    rate, max_dev, expected);
+        check(max_dev > expected * 0.8 && max_dev < expected * 1.2,
+              "NFM deviation at " + label + " Hz");
+    }
+}
+
 static void test_device_support()
 {
     check(tx_device_support::supports_tx("hackrf=0"), "HackRF supports TX");
@@ -192,6 +244,7 @@ int main()
     test_am();
     test_nfm();
     test_ssb();
+    test_hardware_rates();
     test_device_support();
 
     if (failures > 0)

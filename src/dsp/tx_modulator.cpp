@@ -195,25 +195,58 @@ void tx_modulator::build_resampler()
         break;
     }
 
+    /* Resample in two stages: audio -> 2.4 MSPS, then 2.4 MSPS -> the rate
+     * the hardware actually reported. Both ratios stay small, which keeps
+     * enough taps per polyphase branch. A single 48 kHz -> 2.5 MSPS
+     * resampler would have a 625:12 ratio and only about one tap per
+     * branch, which destroys the phase of an FM signal. */
+    const double base_rate = 2400000.0;
     unsigned int audio = (unsigned int)std::llround(d_audio_rate);
+    unsigned int base = (unsigned int)std::llround(base_rate);
     unsigned int rf = (unsigned int)std::llround(d_rf_rate);
-    unsigned int divisor = gcd_u(audio, rf);
-    unsigned int interp = rf / divisor;
-    unsigned int decim = audio / divisor;
 
-    if (interp > 4096 || decim > 4096)
-        throw std::runtime_error("tx_modulator: RF and audio rates are not commensurate");
+    unsigned int divisor1 = gcd_u(audio, base);
+    unsigned int interp1 = base / divisor1;
+    unsigned int decim1 = audio / divisor1;
 
-    d_resamp_taps = gr::filter::firdes::low_pass((double)interp,
-                                                 d_rf_rate,
+    if (interp1 > 4096 || decim1 > 4096)
+        throw std::runtime_error("tx_modulator: audio and base rates are not commensurate");
+
+    d_resamp_taps = gr::filter::firdes::low_pass((double)interp1,
+                                                 base_rate,
                                                  cutoff,
                                                  transition,
                                                  gr::fft::window::WIN_HAMMING);
 
-    auto resampler = rational_resampler_ccf_t::make(interp,
-                                                    decim,
-                                                    d_resamp_taps);
+    auto resampler1 = rational_resampler_ccf_t::make(interp1,
+                                                     decim1,
+                                                     d_resamp_taps);
 
-    connect(d_mod_output, 0, resampler, 0);
-    connect(resampler, 0, self(), 0);
+    connect(d_mod_output, 0, resampler1, 0);
+
+    if (base == rf)
+    {
+        connect(resampler1, 0, self(), 0);
+        return;
+    }
+
+    unsigned int divisor2 = gcd_u(base, rf);
+    unsigned int interp2 = rf / divisor2;
+    unsigned int decim2 = base / divisor2;
+
+    if (interp2 > 4096 || decim2 > 4096)
+        throw std::runtime_error("tx_modulator: RF and base rates are not commensurate");
+
+    d_resamp2_taps = gr::filter::firdes::low_pass((double)interp2,
+                                                  d_rf_rate,
+                                                  cutoff,
+                                                  transition,
+                                                  gr::fft::window::WIN_HAMMING);
+
+    auto resampler2 = rational_resampler_ccf_t::make(interp2,
+                                                     decim2,
+                                                     d_resamp2_taps);
+
+    connect(resampler1, 0, resampler2, 0);
+    connect(resampler2, 0, self(), 0);
 }

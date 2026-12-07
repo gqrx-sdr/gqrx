@@ -20,11 +20,10 @@
  */
 #pragma once
 
+#include <gnuradio/analog/probe_avg_mag_sqrd_c.h>
 #include <gnuradio/audio/source.h>
 #include <gnuradio/basic_block.h>
-#include <gnuradio/blocks/complex_to_mag_squared.h>
 #include <gnuradio/blocks/multiply_const.h>
-#include <gnuradio/blocks/probe_signal.h>
 #include <gnuradio/top_block.h>
 #include <osmosdr/sink.h>
 #include <string>
@@ -79,8 +78,7 @@ private:
     gr::blocks::multiply_const_ff::sptr mic_gain;
     tx_modulator_sptr modulator;
     gr::blocks::multiply_const_cc::sptr drive_gain;
-    gr::blocks::complex_to_mag_squared::sptr mag_sq;
-    gr::blocks::probe_signal_f::sptr probe;
+    gr::analog::probe_avg_mag_sqrd_c::sptr probe;
 
     bool   d_running;
     double d_sample_rate;

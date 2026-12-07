@@ -63,13 +63,23 @@ bool transmitter::start(const std::string &device,
         if (actual_rate <= 0.0)
             throw std::runtime_error("The SDR did not accept a TX sample rate");
 
-        /* GNU Radio's rational resampler needs a simple integer ratio. Snap
-         * the DSP rate to a multiple of the audio rate; the resulting error
-         * against the hardware rate is below one percent for the supported
-         * devices. */
-        d_sample_rate = std::round(actual_rate / (double)AUDIO_RATE) * AUDIO_RATE;
-        if (d_sample_rate <= 0.0)
-            d_sample_rate = TX_RATE;
+        /* Prefer a rate that is an integer multiple of the audio rate: ask
+         * the device for it and keep whatever it reports. When the hardware
+         * can honour the request the second resampler stage is trivial or
+         * absent (2.4 MSPS is exactly 50:1 from 48 kHz audio). */
+        double snapped_rate = std::round(actual_rate / (double)AUDIO_RATE) * AUDIO_RATE;
+        if (snapped_rate > 0.0 && snapped_rate != actual_rate)
+        {
+            double reported_rate = snk->set_sample_rate(snapped_rate);
+            if (reported_rate > 0.0)
+                actual_rate = reported_rate;
+        }
+
+        /* Use the rate the hardware actually reports. tx_modulator resamples
+         * audio -> 2.4 MSPS -> that rate, so a device that insists on
+         * 2.5 MSPS does not leave the flow graph and the device clock
+         * slightly apart. */
+        d_sample_rate = actual_rate;
 
         snk->set_center_freq(freq_hz);
 
@@ -101,16 +111,16 @@ bool transmitter::start(const std::string &device,
         float drive_amplitude = std::max(0.0f, std::min(1.0f, drive));
         drive_gain = gr::blocks::multiply_const_cc::make(drive_amplitude);
 
-        mag_sq = gr::blocks::complex_to_mag_squared::make(1);
-        probe = gr::blocks::probe_signal_f::make();
+        /* Exponential average of |x|^2 across the last ~40 ms at 2.4 MSPS,
+         * so the UI meter does not follow individual audio samples. */
+        probe = gr::analog::probe_avg_mag_sqrd_c::make(0.0, 1e-5);
 
         tb = gr::make_top_block("gqrx tx");
         tb->connect(audio_src, 0, mic_gain, 0);
         tb->connect(mic_gain, 0, modulator, 0);
         tb->connect(modulator, 0, drive_gain, 0);
         tb->connect(drive_gain, 0, snk, 0);
-        tb->connect(drive_gain, 0, mag_sq, 0);
-        tb->connect(mag_sq, 0, probe, 0);
+        tb->connect(drive_gain, 0, probe, 0);
 
         d_level = -120.0f;
         tb->start();
@@ -141,7 +151,6 @@ void transmitter::stop()
     mic_gain.reset();
     modulator.reset();
     drive_gain.reset();
-    mag_sq.reset();
     probe.reset();
     d_level = -120.0f;
 }
@@ -190,22 +199,38 @@ double transmitter::get_rf_gain() const
     if (!snk)
         return 0.0;
 
-    return snk->get_gain();
+    try
+    {
+        return snk->get_gain();
+    }
+    catch (std::exception &e)
+    {
+        qWarning() << "Unable to read TX gain:" << e.what();
+        return 0.0;
+    }
 }
 
 bool transmitter::get_rf_gain_range(double *start, double *stop, double *step)
 {
-    if (!snk)
+    if (!snk || !start || !stop || !step)
         return false;
 
-    osmosdr::gain_range_t range = snk->get_gain_range();
-    if (range.stop() <= range.start())
-        return false;
+    try
+    {
+        osmosdr::gain_range_t range = snk->get_gain_range();
+        if (range.stop() <= range.start())
+            return false;
 
-    *start = range.start();
-    *stop = range.stop();
-    *step = range.step();
-    return true;
+        *start = range.start();
+        *stop = range.stop();
+        *step = range.step();
+        return true;
+    }
+    catch (std::exception &e)
+    {
+        qWarning() << "Unable to read TX gain range:" << e.what();
+        return false;
+    }
 }
 
 float transmitter::get_level_dbfs() const
