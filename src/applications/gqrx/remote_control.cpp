@@ -465,7 +465,7 @@ void RemoteControl::setRdsRadiotext(QString text)
  *  \param mode The Hamlib rigctld compatible mode string
  *  \return An integer corresponding to the mode.
  *
- * Following mode strings are recognized: OFF, RAW, AM, AMS, ISB, FM, WFM,
+ * Following mode strings are recognized: OFF, RAW, AM, AMS, ISB, CQUAM, FM, WFM,
  * WFM_ST, WFM_ST_OIRT, LSB, USB, CW, CWL, CWU.
  */
 int RemoteControl::modeStrToInt(QString mode_str)
@@ -491,6 +491,10 @@ int RemoteControl::modeStrToInt(QString mode_str)
     else if (mode_str.compare("ISB", Qt::CaseInsensitive) == 0)
     {
         mode_int = DockRxOpt::MODE_ISB;
+    }
+    else if (mode_str.compare("CQUAM", Qt::CaseInsensitive) == 0)
+    {
+        mode_int = DockRxOpt::MODE_CQUAM;
     }
     else if (mode_str.compare("LSB", Qt::CaseInsensitive) == 0)
     {
@@ -569,6 +573,10 @@ QString RemoteControl::intToModeStr(int mode)
         mode_str = "ISB";
         break;
 
+    case DockRxOpt::MODE_CQUAM:
+        mode_str = "CQUAM";
+        break;
+
     case DockRxOpt::MODE_LSB:
         mode_str = "LSB";
         break;
@@ -645,7 +653,7 @@ QString RemoteControl::cmd_set_mode(QStringList cmdlist)
     QString cmd_arg = cmdlist.value(1, "");
 
     if (cmd_arg == "?")
-        answer = QString("OFF RAW AM AMS ISB LSB USB CWL CWR CWU CW FM WFM WFM_ST WFM_ST_OIRT\n");
+        answer = QString("OFF RAW AM AMS ISB CQUAM LSB USB CWL CWR CWU CW FM WFM WFM_ST WFM_ST_OIRT\n");
     else
     {
         int mode = modeStrToInt(cmd_arg);

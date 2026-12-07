@@ -50,6 +50,9 @@ typedef std::shared_ptr<rx_demod_amsync> rx_demod_amsync_sptr;
  */
 rx_demod_am_sptr make_rx_demod_am(float quad_rate, bool dcr=true);
 
+/*! \brief Decode C-QUAM to left and right audio at the input sample rate. */
+gr::basic_block_sptr make_rx_demod_cquam(float sample_rate);
+
 /*! \brief AM demodulator.
  *  \ingroup DSP
  *

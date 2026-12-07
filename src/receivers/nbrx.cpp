@@ -192,7 +192,8 @@ void nbrx::set_agc_manual_gain(int gain)
 
 bool nbrx::has_stereo_output() const
 {
-    return d_demod == NBRX_DEMOD_NONE || d_demod == NBRX_DEMOD_ISB;
+    return d_demod == NBRX_DEMOD_NONE || d_demod == NBRX_DEMOD_ISB ||
+           d_demod == NBRX_DEMOD_CQUAM;
 }
 
 void nbrx::set_demod(int rx_demod)
@@ -264,6 +265,11 @@ void nbrx::set_demod(int rx_demod)
     case NBRX_DEMOD_ISB:
         d_demod = NBRX_DEMOD_ISB;
         demod = demod_isb;
+        break;
+
+    case NBRX_DEMOD_CQUAM:
+        d_demod = NBRX_DEMOD_CQUAM;
+        demod = make_rx_demod_cquam(PREF_QUAD_RATE);
         break;
 
     case NBRX_DEMOD_FM:

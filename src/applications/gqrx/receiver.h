@@ -89,7 +89,8 @@ public:
         RX_DEMOD_WFM_S_OIRT = 6,  /*!< Frequency modulation (wide, stereo oirt). */
         RX_DEMOD_SSB   = 7,  /*!< Single Side Band. */
         RX_DEMOD_AMSYNC = 8, /*!< Amplitude modulation (synchronous demod). */
-        RX_DEMOD_ISB   = 9   /*!< Independent sideband AM stereo. */
+        RX_DEMOD_ISB   = 9,  /*!< Independent sideband AM stereo. */
+        RX_DEMOD_CQUAM = 10  /*!< Compatible quadrature AM stereo. */
     };
 
     /** Supported receiver types. */

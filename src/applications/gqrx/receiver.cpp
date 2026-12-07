@@ -904,6 +904,11 @@ receiver::status receiver::set_demod(rx_demod demod, bool force)
         rx->set_demod(nbrx::NBRX_DEMOD_ISB);
         break;
 
+    case RX_DEMOD_CQUAM:
+        connect_all(RX_CHAIN_NBRX);
+        rx->set_demod(nbrx::NBRX_DEMOD_CQUAM);
+        break;
+
     case RX_DEMOD_NFM:
         connect_all(RX_CHAIN_NBRX);
         rx->set_demod(nbrx::NBRX_DEMOD_FM);

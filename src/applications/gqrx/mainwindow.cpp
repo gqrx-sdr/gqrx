@@ -1237,6 +1237,13 @@ void MainWindow::selectDemod(int mode_idx)
         click_res = 100;
         break;
 
+    case DockRxOpt::MODE_CQUAM:
+        rx->set_demod(receiver::RX_DEMOD_CQUAM);
+        ui->plotter->setDemodRanges(-40000, -50, 50, 40000, false);
+        uiDockAudio->setFftRange(0,10000);
+        click_res = 100;
+        break;
+
     case DockRxOpt::MODE_NFM:
         ui->plotter->setDemodRanges(-40000, -1000, 1000, 40000, true);
         uiDockAudio->setFftRange(0, 5000);

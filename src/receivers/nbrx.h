@@ -64,7 +64,8 @@ public:
         NBRX_DEMOD_SSB  = 3,  /*!< Single Side Band. */
         NBRX_DEMOD_AMSYNC = 4, /*!< Amplitude modulation (synchronous demod). */
         NBRX_DEMOD_ISB = 5,   /*!< Independent sideband AM stereo. */
-        NBRX_DEMOD_NUM = 6    /*!< Included for convenience. */
+        NBRX_DEMOD_CQUAM = 6, /*!< Compatible quadrature AM stereo. */
+        NBRX_DEMOD_NUM = 7    /*!< Included for convenience. */
     };
 
 public:

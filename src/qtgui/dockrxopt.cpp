@@ -61,7 +61,8 @@ static const int filter_preset_table[DockRxOpt::MODE_LAST][3][2] =
     {{-100000, 100000}, {-80000, 80000}, {-60000, 60000}},  // MODE_WFM_MONO
     {{-100000, 100000}, {-80000, 80000}, {-60000, 60000}},  // MODE_WFM_STEREO
     {{-100000, 100000}, {-80000, 80000}, {-60000, 60000}},  // MODE_WFM_STEREO_OIRT
-    {{ -10000,  10000}, { -5000,  5000}, { -2500,  2500}}   // MODE_ISB
+    {{ -10000,  10000}, { -5000,  5000}, { -2500,  2500}},  // MODE_ISB
+    {{ -10000,  10000}, { -5000,  5000}, { -2500,  2500}}   // MODE_CQUAM
 };
 
 DockRxOpt::DockRxOpt(qint64 filterOffsetRange, QWidget *parent) :
@@ -88,9 +89,12 @@ DockRxOpt::DockRxOpt(qint64 filterOffsetRange, QWidget *parent) :
         ModulationStrings.append("WFM (stereo)");
         ModulationStrings.append("WFM (oirt)");
         ModulationStrings.append("AM (ISB stereo)");
+        ModulationStrings.append("AM (C-QUAM stereo)");
     }
     ui->modeSelector->addItems(ModulationStrings);
     ui->modeSelector->setItemData(MODE_ISB, tr("Lower sideband on the left, upper sideband on the right"),
+                                  Qt::ToolTipRole);
+    ui->modeSelector->setItemData(MODE_CQUAM, tr("Receive AM in stereo when the 25 Hz pilot is present"),
                                   Qt::ToolTipRole);
 
     ui->filterFreq->setup(7, -filterOffsetRange/2, filterOffsetRange/2, 1,
