@@ -245,6 +245,8 @@ if(CUSTOM_AIRSPY_KERNELS)
     add_definitions(-DCUSTOM_AIRSPY_KERNELS)
 endif(CUSTOM_AIRSPY_KERNELS)
 
+option(GQRX_BUILD_TESTS "Build unit tests" OFF)
+
 
 # Tell CMake to run moc when necessary:
 set(CMAKE_AUTOMOC ON)
@@ -273,6 +275,11 @@ install(FILES resources/icons/dk.gqrx.gqrx.svg DESTINATION share/icons/hicolor/s
 
 # Add subdirectories
 add_subdirectory(src)
+
+if(GQRX_BUILD_TESTS)
+    enable_testing()
+    add_subdirectory(tests)
+endif()
 
 # uninstall target
 # https://cmake.org/Wiki/CMake_FAQ#Can_I_do_.22make_uninstall.22_with_CMake.3F
