@@ -62,9 +62,25 @@ wfmrx::wfmrx(float quad_rate, float audio_rate)
     connect(filter, 0, meter, 0);
     connect(filter, 0, sql, 0);
     connect(sql, 0, demod_fm, 0);
+    // All stereo decoders run in parallel and the selectors pick the one that
+    // is sent to the audio outputs, so changing demodulator does not need
+    // lock()/unlock(), which would restart the signal source (issue #1445).
+    sel0 = make_stream_select_ff(WFMRX_DEMOD_NUM, WFMRX_DEMOD_MONO);
+    sel1 = make_stream_select_ff(WFMRX_DEMOD_NUM, WFMRX_DEMOD_MONO);
+
     connect(demod_fm, 0, mono, 0);
-    connect(mono, 0, self(), 0); // left  channel
-    connect(mono, 1, self(), 1); // right channel
+    connect(demod_fm, 0, stereo, 0);
+    connect(demod_fm, 0, stereo_oirt, 0);
+
+    connect(mono, 0, sel0, WFMRX_DEMOD_MONO);
+    connect(mono, 1, sel1, WFMRX_DEMOD_MONO);
+    connect(stereo, 0, sel0, WFMRX_DEMOD_STEREO);
+    connect(stereo, 1, sel1, WFMRX_DEMOD_STEREO);
+    connect(stereo_oirt, 0, sel0, WFMRX_DEMOD_STEREO_UKW);
+    connect(stereo_oirt, 1, sel1, WFMRX_DEMOD_STEREO_UKW);
+
+    connect(sel0, 0, self(), 0); // left  channel
+    connect(sel1, 0, self(), 1); // right channel
 }
 
 wfmrx::~wfmrx()
@@ -174,62 +190,13 @@ void wfmrx::set_demod(int demod)
     if ((demod < WFMRX_DEMOD_MONO) || (demod >= WFMRX_DEMOD_NUM))
         return;
 
-    if (demod == d_demod) {
-        /* nothing to do */
+    if (demod == d_demod)
         return;
-    }
 
-    /* lock graph while we reconfigure */
-    lock();
-
-    /* disconnect current demodulator */
-    switch (d_demod) {
-
-    case WFMRX_DEMOD_MONO:
-    default:
-        disconnect(demod_fm, 0, mono, 0);
-        disconnect(mono, 0, self(), 0); // left  channel
-        disconnect(mono, 1, self(), 1); // right channel
-        break;
-
-    case WFMRX_DEMOD_STEREO:
-        disconnect(demod_fm, 0, stereo, 0);
-        disconnect(stereo, 0, self(), 0); // left  channel
-        disconnect(stereo, 1, self(), 1); // right channel
-        break;
-
-    case WFMRX_DEMOD_STEREO_UKW:
-        disconnect(demod_fm, 0, stereo_oirt, 0);
-        disconnect(stereo_oirt, 0, self(), 0); // left  channel
-        disconnect(stereo_oirt, 1, self(), 1); // right channel
-        break;
-    }
-
-    switch (demod) {
-
-    case WFMRX_DEMOD_MONO:
-    default:
-        connect(demod_fm, 0, mono, 0);
-        connect(mono, 0, self(), 0); // left  channel
-        connect(mono, 1, self(), 1); // right channel
-        break;
-
-    case WFMRX_DEMOD_STEREO:
-        connect(demod_fm, 0, stereo, 0);
-        connect(stereo, 0, self(), 0); // left  channel
-        connect(stereo, 1, self(), 1); // right channel
-        break;
-
-    case WFMRX_DEMOD_STEREO_UKW:
-        connect(demod_fm, 0, stereo_oirt, 0);
-        connect(stereo_oirt, 0, self(), 0); // left  channel
-        connect(stereo_oirt, 1, self(), 1); // right channel
-        break;
-    }
+    /* Just switch the selectors, safe while the flow graph is running. */
+    sel0->set_input(demod);
+    sel1->set_input(demod);
     d_demod = (wfmrx_demod) demod;
-
-    /* continue processing */
-    unlock();
 }
 
 void wfmrx::set_fm_maxdev(float maxdev_hz)

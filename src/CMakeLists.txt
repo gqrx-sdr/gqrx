@@ -121,6 +121,11 @@ else()
     )
 endif()
 
+# udp_sink_f uses the socket API directly
+if(WIN32)
+    target_link_libraries(${PROJECT_NAME} ws2_32)
+endif()
+
 #build a win32 app, not a console app
 if (WIN32)
     if (MSVC)

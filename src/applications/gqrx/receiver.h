@@ -26,7 +26,6 @@
 #include <gnuradio/blocks/file_sink.h>
 #include <gnuradio/blocks/multiply_const.h>
 #include <gnuradio/blocks/null_sink.h>
-#include <gnuradio/blocks/wavfile_sink.h>
 #include <gnuradio/blocks/wavfile_source.h>
 #include <gnuradio/top_block.h>
 #include <osmosdr/source.h>
@@ -45,6 +44,7 @@
 #include "dsp/sniffer_f.h"
 #include "dsp/resampler_xx.h"
 #include "interfaces/udp_sink_f.h"
+#include "interfaces/wav_recorder_f.h"
 #include "receivers/receiver_base.h"
 
 #ifdef WITH_PULSEAUDIO
@@ -231,6 +231,8 @@ public:
 
 private:
     void        connect_all(rx_chain type);
+    static rx_chain demod_chain(rx_demod demod);
+    status      set_rx_demod(rx_demod demod);
 
 private:
     bool        d_running;          /*!< Whether receiver is running or not. */
@@ -271,12 +273,10 @@ private:
 
     gr::blocks::multiply_const_ff::sptr audio_gain0; /*!< Audio gain block. */
     gr::blocks::multiply_const_ff::sptr audio_gain1; /*!< Audio gain block. */
-    gr::blocks::multiply_const_ff::sptr wav_gain0; /*!< WAV file gain block. */
-    gr::blocks::multiply_const_ff::sptr wav_gain1; /*!< WAV file gain block. */
 
     gr::blocks::file_sink::sptr         iq_sink;     /*!< I/Q file sink. */
 
-    gr::blocks::wavfile_sink::sptr      wav_sink;   /*!< WAV file sink for recording. */
+    wav_recorder_f_sptr                 wav_rec;    /*!< WAV file recorder, always connected. */
     gr::blocks::wavfile_source::sptr    wav_src;    /*!< WAV file source for playback. */
     gr::blocks::null_sink::sptr         audio_null_sink0; /*!< Audio null sink used during playback. */
     gr::blocks::null_sink::sptr         audio_null_sink1; /*!< Audio null sink used during playback. */

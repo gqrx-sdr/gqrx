@@ -32,6 +32,7 @@
 #include "dsp/rx_demod_fm.h"
 #include "dsp/stereo_demod.h"
 #include "dsp/resampler_xx.h"
+#include "dsp/stream_select_ff.h"
 #include "dsp/rx_rds.h"
 #include "dsp/rds/decoder.h"
 #include "dsp/rds/parser.h"
@@ -124,6 +125,8 @@ private:
     stereo_demod_sptr         stereo;    /*!< FM stereo demodulator. */
     stereo_demod_sptr         stereo_oirt;    /*!< FM stereo oirt demodulator. */
     stereo_demod_sptr         mono;      /*!< FM stereo demodulator OFF. */
+    stream_select_ff_sptr     sel0;      /*!< Demodulator selector, left channel. */
+    stream_select_ff_sptr     sel1;      /*!< Demodulator selector, right channel. */
 
     rx_rds_sptr               rds;       /*!< RDS decoder */
     rx_rds_store_sptr         rds_store; /*!< RDS decoded messages */

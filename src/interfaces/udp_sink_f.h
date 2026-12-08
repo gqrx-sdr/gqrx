@@ -23,16 +23,11 @@
 #ifndef UDP_SINK_F_H
 #define UDP_SINK_F_H
 
-#if GNURADIO_VERSION < 0x031000
-#include <gnuradio/blocks/udp_sink.h>
-#else
-#include <gnuradio/network/udp_sink.h>
-#endif
-
-#include <gnuradio/hier_block2.h>
-#include <gnuradio/blocks/float_to_short.h>
-#include <gnuradio/blocks/interleave.h>
-#include <gnuradio/blocks/null_sink.h>
+#include <cstdint>
+#include <mutex>
+#include <string>
+#include <vector>
+#include <gnuradio/sync_block.h>
 
 
 class udp_sink_f;
@@ -45,26 +40,39 @@ typedef std::shared_ptr<udp_sink_f> udp_sink_f_sptr;
 
 udp_sink_f_sptr make_udp_sink_f(void);
 
-class udp_sink_f : public gr::hier_block2
+/*! \brief Stream audio as 16 bit samples over UDP.
+ *
+ * The block stays connected in the flow graph. start_streaming() and
+ * stop_streaming() only open and close the network socket, so they can be
+ * called while the flow graph is running without lock()/unlock() of the top
+ * block, which would restart the signal source.
+ * See https://github.com/gqrx-sdr/gqrx/issues/1445
+ *
+ * The data format is the same as before: native byte order 16 bit samples,
+ * left channel only in mono mode and interleaved L/R in stereo mode, sent in
+ * packets of at most PAYLOAD_SIZE bytes.
+ */
+class udp_sink_f : public gr::sync_block
 {
 public:
     udp_sink_f(void);
-    ~udp_sink_f();
+    ~udp_sink_f() override;
+
+    int work(int noutput_items,
+             gr_vector_const_void_star &input_items,
+             gr_vector_void_star &output_items) override;
 
     void start_streaming(const std::string host, int port, bool stereo);
     void stop_streaming(void);
 
 private:
-#if GNURADIO_VERSION < 0x031000
-    gr::blocks::udp_sink::sptr        d_sink;   /*!< The gnuradio UDP sink. */
-#else
-    gr::network::udp_sink::sptr       d_sink;   /*!< The gnuradio UDP sink. */
-#endif
-    gr::blocks::float_to_short::sptr  d_f2s;    /*!< Converts float to short. */
-    gr::blocks::interleave::sptr      d_inter;  /*!< Stereo interleaver. */
-    gr::blocks::null_sink::sptr       d_null0;  /*!< Null sink for mono. */
-    gr::blocks::null_sink::sptr       d_null1;  /*!< Null sink for mono. */
+    void close_socket_locked(void);
 
+    std::mutex            d_mutex;     /*!< Protects everything below. */
+    intptr_t              d_socket;    /*!< Socket handle, -1 when not streaming. */
+    std::vector<uint8_t>  d_addr;      /*!< Destination sockaddr. */
+    bool                  d_stereo;
+    std::vector<int16_t>  d_packet;    /*!< Samples waiting to be sent. */
 };
 
 
