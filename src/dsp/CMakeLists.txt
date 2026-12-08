@@ -25,6 +25,8 @@ add_source_files(SRCS_LIST
 	downconverter.h
 	fm_deemph.cpp
 	fm_deemph.h
+	iq_bridge.cpp
+	iq_bridge.h
 	lpf.cpp
 	lpf.h
 	resampler_xx.cpp

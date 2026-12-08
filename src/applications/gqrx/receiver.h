@@ -35,6 +35,7 @@
 #include "dsp/correct_iq_cc.h"
 #include "dsp/downconverter.h"
 #include "dsp/filter/fir_decim.h"
+#include "dsp/iq_bridge.h"
 #include "dsp/rx_noise_blanker_cc.h"
 #include "dsp/rx_filter.h"
 #include "dsp/rx_meter.h"
@@ -255,9 +256,13 @@ private:
 
     rx_demod    d_demod;       /*!< Current demodulator. */
 
+    gr::top_block_sptr         src_tb;    /*!< Isolated I/Q source top block. */
     gr::top_block_sptr         tb;        /*!< The GNU Radio top block. */
 
     osmosdr::source::sptr     src;       /*!< Real time I/Q source. */
+    iq_ringbuffer_sptr        iq_ring;   /*!< Ringbuffer between src_tb and tb. */
+    iq_bridge_sink_sptr       iq_sink_bridge; /*!< Sink in src_tb. */
+    iq_bridge_src_sptr        iq_src_bridge;  /*!< Source in tb. */
     fir_decim_cc_sptr         input_decim;      /*!< Input decimator. */
     receiver_base_cf_sptr     rx;        /*!< receiver. */
 
