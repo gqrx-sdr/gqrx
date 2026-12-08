@@ -75,7 +75,11 @@ receiver::receiver(const std::string input_device,
       d_demod(RX_DEMOD_OFF)
 {
 
+    src_tb = gr::make_top_block("gqrx_src");
     tb = gr::make_top_block("gqrx");
+    iq_ring = std::make_shared<iq_ringbuffer>();
+    iq_sink_bridge = make_iq_bridge_sink(iq_ring);
+    iq_src_bridge = make_iq_bridge_src(iq_ring);
 
     if (input_device.empty())
     {
@@ -86,6 +90,8 @@ receiver::receiver(const std::string input_device,
         input_devstr = input_device;
         src = osmosdr::source::make(input_device);
     }
+
+    src_tb->connect(src, 0, iq_sink_bridge, 0);
 
     // input decimator
     if (d_decim >= 2)
@@ -150,7 +156,7 @@ receiver::receiver(const std::string input_device,
 
 receiver::~receiver()
 {
-    tb->stop();
+    stop();
 }
 
 
@@ -159,6 +165,8 @@ void receiver::start()
 {
     if (!d_running)
     {
+        iq_ring->clear();
+        src_tb->start();
         tb->start();
         d_running = true;
     }
@@ -171,6 +179,9 @@ void receiver::stop()
     {
         tb->stop();
         tb->wait(); // If the graph is needed to run again, wait() must be called after stop
+        src_tb->stop();
+        src_tb->wait();
+        iq_ring->clear();
         d_running = false;
     }
 }
@@ -192,32 +203,24 @@ void receiver::set_input_device(const std::string device)
 
     input_devstr = device;
 
-    // tb->lock() can hang occasionally
+    // Only stop/reconfigure the isolated source flow graph
     if (d_running)
     {
-        tb->stop();
-        tb->wait();
+        src_tb->stop();
+        src_tb->wait();
     }
 
-    if (d_decim >= 2)
-    {
-        tb->disconnect(src, 0, input_decim, 0);
-        tb->disconnect(input_decim, 0, iq_swap, 0);
-    }
-    else
-    {
-        tb->disconnect(src, 0, iq_swap, 0);
-    }
+    src_tb->disconnect(src, 0, iq_sink_bridge, 0);
 
 #if GNURADIO_VERSION < 0x030802
     //Work around GNU Radio bug #3184
     //temporarily connect dummy source to ensure that previous device is closed
     src = osmosdr::source::make("file="+escape_filename(get_zero_file())+",freq=428e6,rate=96000,repeat=true,throttle=true");
-    tb->connect(src, 0, iq_swap, 0);
-    tb->start();
-    tb->stop();
-    tb->wait();
-    tb->disconnect(src, 0, iq_swap, 0);
+    src_tb->connect(src, 0, iq_sink_bridge, 0);
+    src_tb->start();
+    src_tb->stop();
+    src_tb->wait();
+    src_tb->disconnect(src, 0, iq_sink_bridge, 0);
 #else
     src.reset();
 #endif
@@ -235,18 +238,11 @@ void receiver::set_input_device(const std::string device)
     if(src->get_sample_rate() != 0)
         set_input_rate(src->get_sample_rate());
 
-    if (d_decim >= 2)
-    {
-        tb->connect(src, 0, input_decim, 0);
-        tb->connect(input_decim, 0, iq_swap, 0);
-    }
-    else
-    {
-        tb->connect(src, 0, iq_swap, 0);
-    }
+    src_tb->connect(src, 0, iq_sink_bridge, 0);
+    iq_ring->clear();
 
     if (d_running)
-        tb->start();
+        src_tb->start();
 
     if (error != "")
     {
@@ -382,12 +378,12 @@ unsigned int receiver::set_input_decim(unsigned int decim)
 
     if (d_decim >= 2)
     {
-        tb->disconnect(src, 0, input_decim, 0);
+        tb->disconnect(iq_src_bridge, 0, input_decim, 0);
         tb->disconnect(input_decim, 0, iq_swap, 0);
     }
     else
     {
-        tb->disconnect(src, 0, iq_swap, 0);
+        tb->disconnect(iq_src_bridge, 0, iq_swap, 0);
     }
 
     input_decim.reset();
@@ -423,12 +419,12 @@ unsigned int receiver::set_input_decim(unsigned int decim)
 
     if (d_decim >= 2)
     {
-        tb->connect(src, 0, input_decim, 0);
+        tb->connect(iq_src_bridge, 0, input_decim, 0);
         tb->connect(input_decim, 0, iq_swap, 0);
     }
     else
     {
-        tb->connect(src, 0, iq_swap, 0);
+        tb->connect(iq_src_bridge, 0, iq_swap, 0);
     }
 
 #ifdef CUSTOM_AIRSPY_KERNELS
@@ -1221,7 +1217,7 @@ receiver::status receiver::start_iq_recording(const std::string filename)
     if (d_decim >= 2)
         tb->connect(input_decim, 0, iq_sink, 0);
     else
-        tb->connect(src, 0, iq_sink, 0);
+        tb->connect(iq_src_bridge, 0, iq_sink, 0);
     d_recording_iq = true;
     tb->unlock();
 
@@ -1242,7 +1238,7 @@ receiver::status receiver::stop_iq_recording()
     if (d_decim >= 2)
         tb->disconnect(input_decim, 0, iq_sink, 0);
     else
-        tb->disconnect(src, 0, iq_sink, 0);
+        tb->disconnect(iq_src_bridge, 0, iq_sink, 0);
 
     tb->unlock();
     iq_sink.reset();
@@ -1259,7 +1255,7 @@ receiver::status receiver::seek_iq_file(long pos)
 {
     receiver::status status = STATUS_OK;
 
-    tb->lock();
+    src_tb->lock();
 
     if (src->seek(pos, SEEK_SET))
     {
@@ -1270,7 +1266,7 @@ receiver::status receiver::seek_iq_file(long pos)
         status = STATUS_ERROR;
     }
 
-    tb->unlock();
+    src_tb->unlock();
 
     return status;
 }
@@ -1338,7 +1334,7 @@ void receiver::connect_all(rx_chain type)
     gr::basic_block_sptr b;
 
     // Setup source
-    b = src;
+    b = iq_src_bridge;
 
     // Pre-processing
     if (d_decim >= 2)
