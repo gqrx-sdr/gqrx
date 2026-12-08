@@ -69,26 +69,51 @@ nbrx::nbrx(float quad_rate, float audio_rate)
         audio_rr1 = make_resampler_ff(d_audio_rate/PREF_QUAD_RATE);
     }
 
-    demod = demod_fm;
+    // All demodulators run in parallel and the selectors pick the one that
+    // is sent to the audio outputs. Changing demodulator is then just a
+    // selector switch and does not need lock()/unlock(), which would restart
+    // the whole flow graph including the signal source (see issue #1445).
+    sel0 = make_stream_select_ff(NBRX_DEMOD_NUM, NBRX_DEMOD_FM);
+    sel1 = make_stream_select_ff(NBRX_DEMOD_NUM, NBRX_DEMOD_FM);
+
     connect(self(), 0, iq_resamp, 0);
     connect(iq_resamp, 0, nb, 0);
     connect(nb, 0, filter, 0);
     connect(filter, 0, meter, 0);
     connect(filter, 0, sql, 0);
     connect(sql, 0, agc, 0);
-    connect(agc, 0, demod, 0);
+
+    connect(agc, 0, demod_raw, 0);
+    connect(agc, 0, demod_am, 0);
+    connect(agc, 0, demod_fm, 0);
+    connect(agc, 0, demod_ssb, 0);
+    connect(agc, 0, demod_amsync, 0);
+
+    // Raw I/Q: I to the left channel, Q to the right channel
+    connect(demod_raw, 0, sel0, NBRX_DEMOD_NONE);
+    connect(demod_raw, 1, sel1, NBRX_DEMOD_NONE);
+
+    // Mono demodulators: same signal on both channels
+    connect(demod_am, 0, sel0, NBRX_DEMOD_AM);
+    connect(demod_am, 0, sel1, NBRX_DEMOD_AM);
+    connect(demod_fm, 0, sel0, NBRX_DEMOD_FM);
+    connect(demod_fm, 0, sel1, NBRX_DEMOD_FM);
+    connect(demod_ssb, 0, sel0, NBRX_DEMOD_SSB);
+    connect(demod_ssb, 0, sel1, NBRX_DEMOD_SSB);
+    connect(demod_amsync, 0, sel0, NBRX_DEMOD_AMSYNC);
+    connect(demod_amsync, 0, sel1, NBRX_DEMOD_AMSYNC);
 
     if (audio_rr0)
     {
-        connect(demod, 0, audio_rr0, 0);
-
+        connect(sel0, 0, audio_rr0, 0);
+        connect(sel1, 0, audio_rr1, 0);
         connect(audio_rr0, 0, self(), 0); // left  channel
-        connect(audio_rr0, 0, self(), 1); // right channel
+        connect(audio_rr1, 0, self(), 1); // right channel
     }
     else
     {
-        connect(demod, 0, self(), 0);
-        connect(demod, 0, self(), 1);
+        connect(sel0, 0, self(), 0); // left  channel
+        connect(sel1, 0, self(), 1); // right channel
     }
 }
 
@@ -191,111 +216,18 @@ void nbrx::set_agc_manual_gain(int gain)
 
 void nbrx::set_demod(int rx_demod)
 {
-    nbrx_demod current_demod = d_demod;
-
     /* check if new demodulator selection is valid */
     if ((rx_demod < NBRX_DEMOD_NONE) || (rx_demod >= NBRX_DEMOD_NUM))
         return;
 
-    if (rx_demod == current_demod) {
-        /* nothing to do */
+    if (rx_demod == d_demod)
         return;
-    }
 
-    disconnect(agc, 0, demod, 0);
-    if (audio_rr0)
-    {
-        if (current_demod == NBRX_DEMOD_NONE)
-        {
-            disconnect(demod, 0, audio_rr0, 0);
-            disconnect(demod, 1, audio_rr1, 0);
-
-            disconnect(audio_rr0, 0, self(), 0);
-            disconnect(audio_rr1, 0, self(), 1);
-        }
-        else
-        {
-            disconnect(demod, 0, audio_rr0, 0);
-
-            disconnect(audio_rr0, 0, self(), 0);
-            disconnect(audio_rr0, 0, self(), 1);
-        }
-    }
-    else
-    {
-        if (current_demod == NBRX_DEMOD_NONE)
-        {
-            disconnect(demod, 0, self(), 0);
-            disconnect(demod, 1, self(), 1);
-        }
-        else
-        {
-            disconnect(demod, 0, self(), 0);
-            disconnect(demod, 0, self(), 1);
-        }
-    }
-
-    switch (rx_demod) {
-
-    case NBRX_DEMOD_NONE:
-        d_demod = NBRX_DEMOD_NONE;
-        demod = demod_raw;
-        break;
-
-    case NBRX_DEMOD_SSB:
-        d_demod = NBRX_DEMOD_SSB;
-        demod = demod_ssb;
-        break;
-
-    case NBRX_DEMOD_AM:
-        d_demod = NBRX_DEMOD_AM;
-        demod = demod_am;
-        break;
-
-    case NBRX_DEMOD_AMSYNC:
-        d_demod = NBRX_DEMOD_AMSYNC;
-        demod = demod_amsync;
-        break;
-
-    case NBRX_DEMOD_FM:
-    default:
-        d_demod = NBRX_DEMOD_FM;
-        demod = demod_fm;
-        break;
-    }
-
-    connect(agc, 0, demod, 0);
-    if (audio_rr0)
-    {
-        if (d_demod == NBRX_DEMOD_NONE)
-        {
-            connect(demod, 0, audio_rr0, 0);
-            connect(demod, 1, audio_rr1, 0);
-
-            connect(audio_rr0, 0, self(), 0);
-            connect(audio_rr1, 0, self(), 1);
-        }
-        else
-        {
-            connect(demod, 0, audio_rr0, 0);
-
-            connect(audio_rr0, 0, self(), 0);
-            connect(audio_rr0, 0, self(), 1);
-        }
-    }
-    else
-    {
-        if (d_demod == NBRX_DEMOD_NONE)
-        {
-            connect(demod, 0, self(), 0);
-            connect(demod, 1, self(), 1);
-        }
-        else
-        {
-            connect(demod, 0, self(), 0);
-            connect(demod, 0, self(), 1);
-        }
-    }
+    /* No reconnection needed: just switch the selectors. This is safe while
+     * the flow graph is running. */
+    sel0->set_input(rx_demod);
+    sel1->set_input(rx_demod);
+    d_demod = (nbrx_demod) rx_demod;
 }
 
 void nbrx::set_fm_maxdev(float maxdev_hz)

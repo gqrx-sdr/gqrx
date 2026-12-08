@@ -124,6 +124,7 @@ receiver::receiver(const std::string input_device,
     set_af_gain(DEFAULT_AUDIO_GAIN);
 
     audio_udp_sink = make_udp_sink_f();
+    wav_rec = make_wav_recorder_f((unsigned int) d_audio_rate, WAV_FILE_GAIN);
 
 #ifdef WITH_PULSEAUDIO
     audio_snk = make_pa_sink(audio_device, d_audio_rate, "GQRX", "Audio output");
@@ -135,7 +136,7 @@ receiver::receiver(const std::string input_device,
 
     output_devstr = audio_device;
 
-    /* wav sink and source is created when rec/play is started */
+    /* wav source is created when playback is started */
     audio_null_sink0 = gr::blocks::null_sink::make(sizeof(float));
     audio_null_sink1 = gr::blocks::null_sink::make(sizeof(float));
     sniffer = make_sniffer_f();
@@ -862,12 +863,88 @@ receiver::status receiver::set_agc_manual_gain(int gain)
     return STATUS_OK; // FIXME
 }
 
+/** Receiver chain used by a demodulator. */
+receiver::rx_chain receiver::demod_chain(rx_demod demod)
+{
+    switch (demod)
+    {
+    case RX_DEMOD_WFM_M:
+    case RX_DEMOD_WFM_S:
+    case RX_DEMOD_WFM_S_OIRT:
+        return RX_CHAIN_WFMRX;
+
+    case RX_DEMOD_OFF:
+        return RX_CHAIN_NONE;
+
+    default:
+        return RX_CHAIN_NBRX;
+    }
+}
+
+/** Select demodulator inside the currently connected receiver chain. */
+receiver::status receiver::set_rx_demod(rx_demod demod)
+{
+    switch (demod)
+    {
+    case RX_DEMOD_NONE:
+        rx->set_demod(nbrx::NBRX_DEMOD_NONE);
+        break;
+
+    case RX_DEMOD_AM:
+        rx->set_demod(nbrx::NBRX_DEMOD_AM);
+        break;
+
+    case RX_DEMOD_AMSYNC:
+        rx->set_demod(nbrx::NBRX_DEMOD_AMSYNC);
+        break;
+
+    case RX_DEMOD_NFM:
+        rx->set_demod(nbrx::NBRX_DEMOD_FM);
+        break;
+
+    case RX_DEMOD_WFM_M:
+        rx->set_demod(wfmrx::WFMRX_DEMOD_MONO);
+        break;
+
+    case RX_DEMOD_WFM_S:
+        rx->set_demod(wfmrx::WFMRX_DEMOD_STEREO);
+        break;
+
+    case RX_DEMOD_WFM_S_OIRT:
+        rx->set_demod(wfmrx::WFMRX_DEMOD_STEREO_UKW);
+        break;
+
+    case RX_DEMOD_SSB:
+        rx->set_demod(nbrx::NBRX_DEMOD_SSB);
+        break;
+
+    default:
+        return STATUS_ERROR;
+    }
+
+    return STATUS_OK;
+}
+
 receiver::status receiver::set_demod(rx_demod demod, bool force)
 {
     status ret = STATUS_OK;
 
     if (!force && (demod == d_demod))
         return ret;
+
+    // If the new demodulator uses the receiver chain that is already
+    // connected, only switch the demodulator inside it. This does not touch
+    // the top block, so the signal source keeps running. Stopping and
+    // restarting the source makes some devices (e.g. SoapyRemote) crash.
+    // See https://github.com/gqrx-sdr/gqrx/issues/1445
+    if (!force && (d_demod != RX_DEMOD_OFF) &&
+        (demod_chain(demod) == demod_chain(d_demod)))
+    {
+        ret = set_rx_demod(demod);
+        if (ret == STATUS_OK)
+            d_demod = demod;
+        return ret;
+    }
 
     // tb->lock() seems to hang occasionally
     if (d_running)
@@ -878,56 +955,9 @@ receiver::status receiver::set_demod(rx_demod demod, bool force)
 
     tb->disconnect_all();
 
-    switch (demod)
-    {
-    case RX_DEMOD_OFF:
-        connect_all(RX_CHAIN_NONE);
-        break;
-
-    case RX_DEMOD_NONE:
-        connect_all(RX_CHAIN_NBRX);
-        rx->set_demod(nbrx::NBRX_DEMOD_NONE);
-        break;
-
-    case RX_DEMOD_AM:
-        connect_all(RX_CHAIN_NBRX);
-        rx->set_demod(nbrx::NBRX_DEMOD_AM);
-        break;
-
-    case RX_DEMOD_AMSYNC:
-        connect_all(RX_CHAIN_NBRX);
-        rx->set_demod(nbrx::NBRX_DEMOD_AMSYNC);
-        break;
-
-    case RX_DEMOD_NFM:
-        connect_all(RX_CHAIN_NBRX);
-        rx->set_demod(nbrx::NBRX_DEMOD_FM);
-        break;
-
-    case RX_DEMOD_WFM_M:
-        connect_all(RX_CHAIN_WFMRX);
-        rx->set_demod(wfmrx::WFMRX_DEMOD_MONO);
-        break;
-
-    case RX_DEMOD_WFM_S:
-        connect_all(RX_CHAIN_WFMRX);
-        rx->set_demod(wfmrx::WFMRX_DEMOD_STEREO);
-        break;
-
-    case RX_DEMOD_WFM_S_OIRT:
-        connect_all(RX_CHAIN_WFMRX);
-        rx->set_demod(wfmrx::WFMRX_DEMOD_STEREO_UKW);
-        break;
-
-    case RX_DEMOD_SSB:
-        connect_all(RX_CHAIN_NBRX);
-        rx->set_demod(nbrx::NBRX_DEMOD_SSB);
-        break;
-
-    default:
-        ret = STATUS_ERROR;
-        break;
-    }
+    connect_all(demod_chain(demod));
+    if (demod != RX_DEMOD_OFF)
+        ret = set_rx_demod(demod);
 
     d_demod = demod;
 
@@ -1021,32 +1051,11 @@ receiver::status receiver::start_audio_recording(const std::string filename)
         return STATUS_ERROR;
     }
 
-    wav_gain0 = gr::blocks::multiply_const_ff::make(WAV_FILE_GAIN);
-    wav_gain1 = gr::blocks::multiply_const_ff::make(WAV_FILE_GAIN);
-
-    // if this fails, we don't want to go and crash now, do we
-    try {
-#if GNURADIO_VERSION < 0x030900
-        wav_sink = gr::blocks::wavfile_sink::make(filename.c_str(), 2,
-                                                  (unsigned int) d_audio_rate,
-                                                  16);
-#else
-        wav_sink = gr::blocks::wavfile_sink::make(filename.c_str(), 2,
-                                                  (unsigned int) d_audio_rate,
-                                                  gr::blocks::FORMAT_WAV, gr::blocks::FORMAT_PCM_16);
-#endif
-    }
-    catch (std::runtime_error &e) {
-        std::cout << "Error opening " << filename << ": " << e.what() << std::endl;
+    // The recorder is always connected, so starting a recording does not
+    // need to lock the top block (which would restart the signal source).
+    if (!wav_rec->open(filename))
         return STATUS_ERROR;
-    }
 
-    tb->lock();
-    tb->connect(rx, 0, wav_gain0, 0);
-    tb->connect(rx, 1, wav_gain1, 0);
-    tb->connect(wav_gain0, 0, wav_sink, 0);
-    tb->connect(wav_gain1, 0, wav_sink, 1);
-    tb->unlock();
     d_recording_wav = true;
 
     std::cout << "Recording audio to " << filename << std::endl;
@@ -1071,23 +1080,7 @@ receiver::status receiver::stop_audio_recording()
         return STATUS_ERROR;
     }
 
-    // not strictly necessary to lock but I think it is safer
-    tb->lock();
-    wav_sink->close();
-    tb->disconnect(rx, 0, wav_gain0, 0);
-    tb->disconnect(rx, 1, wav_gain1, 0);
-    tb->disconnect(wav_gain0, 0, wav_sink, 0);
-    tb->disconnect(wav_gain1, 0, wav_sink, 1);
-
-    // Temporary workaround for https://github.com/gnuradio/gnuradio/issues/5436
-    tb->disconnect(ddc, 0, rx, 0);
-    tb->connect(ddc, 0, rx, 0);
-    // End temporary workaround
-
-    tb->unlock();
-    wav_gain0.reset();
-    wav_gain1.reset();
-    wav_sink.reset();
+    wav_rec->close();
     d_recording_wav = false;
 
     std::cout << "Audio recorder stopped" << std::endl;
@@ -1400,17 +1393,11 @@ void receiver::connect_all(rx_chain type)
         tb->connect(rx, 1, audio_gain1, 0);
         tb->connect(audio_gain0, 0, audio_snk, 0);
         tb->connect(audio_gain1, 0, audio_snk, 1);
+        tb->connect(rx, 0, wav_rec, 0);
+        tb->connect(rx, 1, wav_rec, 1);
     }
 
-    // Recorders and sniffers
-    if (d_recording_wav)
-    {
-        tb->connect(rx, 0, wav_gain0, 0);
-        tb->connect(rx, 1, wav_gain1, 0);
-        tb->connect(wav_gain0, 0, wav_sink, 0);
-        tb->connect(wav_gain1, 0, wav_sink, 1);
-    }
-
+    // Sniffers
     if (d_sniffer_active)
     {
         tb->connect(rx, 0, sniffer_rr, 0);

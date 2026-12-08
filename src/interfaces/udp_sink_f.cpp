@@ -20,18 +20,27 @@
  * the Free Software Foundation, Inc., 51 Franklin Street,
  * Boston, MA 02110-1301, USA.
  */
-#if GNURADIO_VERSION < 0x031000
-#include <gnuradio/blocks/udp_sink.h>
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+typedef SOCKET socket_t;
+#define CLOSE_SOCKET closesocket
 #else
-#include <gnuradio/network/udp_header_types.h>
-#include <gnuradio/network/udp_sink.h>
+#include <netdb.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <sys/types.h>
+#include <unistd.h>
+typedef int socket_t;
+#define INVALID_SOCKET (-1)
+#define CLOSE_SOCKET ::close
 #endif
 
-#include <gnuradio/hier_block2.h>
-#include <gnuradio/blocks/float_to_short.h>
-#include <gnuradio/io_signature.h>
-
+#include <algorithm>
+#include <cmath>
+#include <cstring>
 #include <iostream>
+#include <gnuradio/io_signature.h>
 
 #include "udp_sink_f.h"
 
@@ -46,39 +55,55 @@ udp_sink_f_sptr make_udp_sink_f()
     return gnuradio::get_initial_sptr(new udp_sink_f());
 }
 
-static const int MIN_IN = 2;  /*!< Minimum number of input streams. */
-static const int MAX_IN = 2;  /*!< Maximum number of input streams. */
-static const int MIN_OUT = 0; /*!< Minimum number of output streams. */
-static const int MAX_OUT = 0; /*!< Maximum number of output streams. */
+static const int NUM_IN = 2;  /*!< Number of input streams. */
 
 // nc is used widely for receiving UDP streams and some versions of nc,
 // notably on MacOS, use a 1024 byte buffer so we need to make sure we
 // don't send packets that are larger than that, otherwise data will be
 // lost.
 static const int PAYLOAD_SIZE = 1024;
+static const size_t PACKET_SAMPLES = PAYLOAD_SIZE / sizeof(int16_t);
+
+static const intptr_t NO_SOCKET = -1;
+
+static int16_t to_short(float x)
+{
+    x = std::max(-1.0f, std::min(1.0f, x));
+    return (int16_t) std::lrint(x * 32767.0f);
+}
 
 udp_sink_f::udp_sink_f()
-    : gr::hier_block2("udp_sink_f",
-                      gr::io_signature::make(MIN_IN, MAX_IN, sizeof(float)),
-                      gr::io_signature::make(MIN_OUT, MAX_OUT, sizeof(float)))
+    : gr::sync_block("udp_sink_f",
+                     gr::io_signature::make(NUM_IN, NUM_IN, sizeof(float)),
+                     gr::io_signature::make(0, 0, 0)),
+      d_socket(NO_SOCKET),
+      d_stereo(false)
 {
-
-    d_f2s = gr::blocks::float_to_short::make(1, 32767);
-#if GNURADIO_VERSION < 0x031000
-    d_sink = gr::blocks::udp_sink::make(sizeof(short), "localhost", 7355, PAYLOAD_SIZE);
-    d_sink->disconnect();
+#ifdef _WIN32
+    WSADATA wsa;
+    WSAStartup(MAKEWORD(2, 2), &wsa);
 #endif
-
-    d_inter = gr::blocks::interleave::make(sizeof(float));
-    d_null0 = gr::blocks::null_sink::make(sizeof(float));
-    d_null1 = gr::blocks::null_sink::make(sizeof(float));
-
-    connect(self(), 0, d_null0, 0);
-    connect(self(), 1, d_null1, 0);
+    d_packet.reserve(PACKET_SAMPLES);
 }
 
 udp_sink_f::~udp_sink_f()
 {
+    {
+        std::lock_guard<std::mutex> lock(d_mutex);
+        close_socket_locked();
+    }
+#ifdef _WIN32
+    WSACleanup();
+#endif
+}
+
+void udp_sink_f::close_socket_locked()
+{
+    if (d_socket != NO_SOCKET)
+        CLOSE_SOCKET((socket_t) d_socket);
+    d_socket = NO_SOCKET;
+    d_addr.clear();
+    d_packet.clear();
 }
 
 /*! \brief Start streaming through the UDP sink
@@ -88,51 +113,104 @@ udp_sink_f::~udp_sink_f()
  */
 void udp_sink_f::start_streaming(const std::string host, int port, bool stereo)
 {
-    lock();
-    disconnect_all();
-
     std::cout << "Starting UDP streaming, Host: " << host;
     std::cout << ", Port: " << std::to_string(port) << ", ";
     std::cout << (stereo ? "Stereo" : "Mono") << std::endl;
 
-#if GNURADIO_VERSION >= 0x031000
-    d_sink = gr::network::udp_sink::make(sizeof(short), 1, host, port, HEADERTYPE_NONE, PAYLOAD_SIZE, true);
-#endif
+    // Resolve the host here, in the caller's thread, not in work().
+    // Prefer IPv4 like the previous GNU Radio sink did: "localhost" often
+    // resolves to ::1 first, while UDP listeners such as "nc -u -l" usually
+    // listen on IPv4 only.
+    struct addrinfo hints;
+    struct addrinfo *res = nullptr;
+    std::memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_DGRAM;
+    hints.ai_protocol = IPPROTO_UDP;
 
-    if (stereo)
+    const std::string service = std::to_string(port);
+    int err = getaddrinfo(host.c_str(), service.c_str(), &hints, &res);
+    if (err != 0 || res == nullptr)
     {
-        connect(self(), 0, d_inter, 0);
-        connect(self(), 1, d_inter, 1);
-        connect(d_inter, 0, d_f2s, 0);
-        connect(d_f2s, 0, d_sink, 0);
+        // IPv6-only host
+        hints.ai_family = AF_UNSPEC;
+        err = getaddrinfo(host.c_str(), service.c_str(), &hints, &res);
     }
-    else
+    if (err != 0 || res == nullptr)
     {
-        connect(self(), 0, d_f2s, 0);
-        connect(d_f2s, 0, d_sink, 0);
-        connect(self(), 1, d_null0, 0);
+        std::cout << "UDP streaming: can not resolve " << host << std::endl;
+        return;
     }
-    unlock();
 
-#if GNURADIO_VERSION < 0x031000
-    d_sink->connect(host, port);
-#endif
+    socket_t sock = INVALID_SOCKET;
+    struct addrinfo *ai;
+    for (ai = res; ai != nullptr; ai = ai->ai_next)
+    {
+        sock = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+        if (sock != INVALID_SOCKET)
+            break;
+    }
+
+    if (sock == INVALID_SOCKET)
+    {
+        std::cout << "UDP streaming: can not create socket" << std::endl;
+        freeaddrinfo(res);
+        return;
+    }
+
+    std::vector<uint8_t> addr((const uint8_t *) ai->ai_addr,
+                              (const uint8_t *) ai->ai_addr + ai->ai_addrlen);
+    freeaddrinfo(res);
+
+    std::lock_guard<std::mutex> lock(d_mutex);
+    close_socket_locked();
+    d_socket = (intptr_t) sock;
+    d_addr = addr;
+    d_stereo = stereo;
 }
 
 
 void udp_sink_f::stop_streaming(void)
 {
-    lock();
-    disconnect_all();
-    connect(self(), 0, d_null0, 0);
-    connect(self(), 1, d_null1, 0);
-    unlock();
+    {
+        std::lock_guard<std::mutex> lock(d_mutex);
+        close_socket_locked();
+    }
 
     std::cout << "Disconnected UDP streaming" << std::endl;
+}
 
-#if GNURADIO_VERSION < 0x031000
-    d_sink->disconnect();
-#else
-    d_sink = nullptr;
-#endif
+int udp_sink_f::work(int noutput_items,
+                     gr_vector_const_void_star &input_items,
+                     gr_vector_void_star &output_items)
+{
+    (void) output_items;
+
+    std::lock_guard<std::mutex> lock(d_mutex);
+
+    if (d_socket == NO_SOCKET)
+        return noutput_items;   // not streaming: drop samples
+
+    const float *left  = static_cast<const float *>(input_items[0]);
+    const float *right = static_cast<const float *>(input_items[1]);
+
+    for (int i = 0; i < noutput_items; i++)
+    {
+        d_packet.push_back(to_short(left[i]));
+        if (d_stereo)
+            d_packet.push_back(to_short(right[i]));
+
+        if (d_packet.size() >= PACKET_SAMPLES)
+        {
+            // UDP is best effort, so send errors are ignored
+            sendto((socket_t) d_socket,
+                   reinterpret_cast<const char *>(d_packet.data()),
+                   (int) (d_packet.size() * sizeof(int16_t)), 0,
+                   reinterpret_cast<const struct sockaddr *>(d_addr.data()),
+                   (socklen_t) d_addr.size());
+            d_packet.clear();
+        }
+    }
+
+    return noutput_items;
 }
