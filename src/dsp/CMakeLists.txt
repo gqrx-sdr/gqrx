@@ -1,4 +1,3 @@
-
 # Add the source files to SRCS_LIST
 add_source_files(SRCS_LIST
 	afsk1200/cafsk12.cpp
@@ -49,4 +48,5 @@ add_source_files(SRCS_LIST
 	sniffer_f.h
 	stereo_demod.cpp
 	stereo_demod.h
+	tx_modulator_chain.hpp
 )
