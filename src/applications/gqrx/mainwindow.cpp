@@ -1771,7 +1771,14 @@ void MainWindow::stopIqPlayback()
 
     // restore original input device
     auto indev = m_settings->value("input/device", "").toString();
-    rx->set_input_device(indev.toStdString());
+    try
+    {
+        rx->set_input_device(indev.toStdString());
+    }
+    catch (std::runtime_error &x)
+    {
+        QMessageBox::warning(this, tr("Failed to set input device"), x.what());
+    }
 
     // restore sample rate
     bool conv_ok;
