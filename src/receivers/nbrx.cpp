@@ -202,6 +202,11 @@ void nbrx::set_demod(int rx_demod)
         return;
     }
 
+    /* Reconfigure the internal network under the block lock, same pattern
+       as the wfmrx block. This is called from receiver::set_demod while
+       the graph is reconfiguring. */
+    lock();
+
     disconnect(agc, 0, demod, 0);
     if (audio_rr0)
     {
@@ -296,6 +301,8 @@ void nbrx::set_demod(int rx_demod)
             connect(demod, 0, self(), 1);
         }
     }
+
+    unlock();
 }
 
 void nbrx::set_fm_maxdev(float maxdev_hz)

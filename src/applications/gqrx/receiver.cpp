@@ -72,7 +72,8 @@ receiver::receiver(const std::string input_device,
       d_iq_rev(false),
       d_dc_cancel(false),
       d_iq_balance(false),
-      d_demod(RX_DEMOD_OFF)
+      d_demod(RX_DEMOD_OFF),
+      d_chain(RX_CHAIN_NONE)
 {
 
     tb = gr::make_top_block("gqrx");
@@ -123,6 +124,11 @@ receiver::receiver(const std::string input_device,
     audio_gain1 = gr::blocks::multiply_const_ff::make(0);
     set_af_gain(DEFAULT_AUDIO_GAIN);
 
+    /* Audio WAV recorder: connected once and kept in the graph permanently, so
+       starting/stopping a recording is a plain in-place toggle with no block
+       creation, rewiring or graph restart for the RF source. */
+    audio_rec = make_audio_recorder_f((int)d_audio_rate);
+
     audio_udp_sink = make_udp_sink_f();
 
 #ifdef WITH_PULSEAUDIO
@@ -135,7 +141,7 @@ receiver::receiver(const std::string input_device,
 
     output_devstr = audio_device;
 
-    /* wav sink and source is created when rec/play is started */
+    /* wav_src is created when playback is started */
     audio_null_sink0 = gr::blocks::null_sink::make(sizeof(float));
     audio_null_sink1 = gr::blocks::null_sink::make(sizeof(float));
     sniffer = make_sniffer_f();
@@ -361,7 +367,8 @@ double receiver::set_input_rate(double rate)
     d_quad_rate = d_decim_rate / d_ddc_decim;
     dc_corr->set_sample_rate(d_decim_rate);
     ddc->set_decim_and_samp_rate(d_ddc_decim, d_decim_rate);
-    rx->set_quad_rate(d_quad_rate);
+    if (rx)
+        rx->set_quad_rate(d_quad_rate);
     iq_fft->set_quad_rate(d_decim_rate);
     tb->unlock();
 
@@ -418,7 +425,8 @@ unsigned int receiver::set_input_decim(unsigned int decim)
     d_quad_rate = d_decim_rate / d_ddc_decim;
     dc_corr->set_sample_rate(d_decim_rate);
     ddc->set_decim_and_samp_rate(d_ddc_decim, d_decim_rate);
-    rx->set_quad_rate(d_quad_rate);
+    if (rx)
+        rx->set_quad_rate(d_quad_rate);
     iq_fft->set_quad_rate(d_decim_rate);
 
     if (d_decim >= 2)
@@ -489,9 +497,33 @@ void receiver::set_dc_cancel(bool enable)
 
     d_dc_cancel = enable;
 
-    // until we have a way to switch on/off
-    // inside the dc_corr_cc we do a reconf
-    set_demod(d_demod, true);
+    /* Reconfigure the DC-correction path in place. The chain is:
+         src -> [input_decim] -> iq_swap -> [dc_corr] -> {iq_fft, ddc} */
+    if (!d_running)
+    {
+        tb->disconnect_all();
+        connect_all(d_chain);
+        return;
+    }
+
+    tb->lock();
+    if (enable)
+    {
+        tb->disconnect(iq_swap, 0, iq_fft, 0);
+        tb->disconnect(iq_swap, 0, ddc, 0);
+        tb->connect(iq_swap, 0, dc_corr, 0);
+        tb->connect(dc_corr, 0, iq_fft, 0);
+        tb->connect(dc_corr, 0, ddc, 0);
+    }
+    else
+    {
+        tb->disconnect(dc_corr, 0, iq_fft, 0);
+        tb->disconnect(dc_corr, 0, ddc, 0);
+        tb->disconnect(iq_swap, 0, dc_corr, 0);
+        tb->connect(iq_swap, 0, iq_fft, 0);
+        tb->connect(iq_swap, 0, ddc, 0);
+    }
+    tb->unlock();
 }
 
 /**
@@ -675,7 +707,8 @@ receiver::status receiver::set_cw_offset(double offset_hz)
 {
     d_cw_offset = offset_hz;
     ddc->set_center_freq(d_filter_offset - d_cw_offset);
-    rx->set_cw_offset(d_cw_offset);
+    if (rx)
+        rx->set_cw_offset(d_cw_offset);
 
     return STATUS_OK;
 }
@@ -709,7 +742,8 @@ receiver::status receiver::set_filter(double low, double high, filter_shape shap
 
     }
 
-    rx->set_filter(low, high, trans_width);
+    if (rx)
+        rx->set_filter(low, high, trans_width);
 
     return STATUS_OK;
 }
@@ -731,7 +765,7 @@ receiver::status receiver::set_freq_corr(double ppm)
  */
 float receiver::get_signal_pwr() const
 {
-    return rx->get_signal_level();
+    return rx ? rx->get_signal_level() : 0.0f;
 }
 
 /** Set new FFT size. */
@@ -769,7 +803,7 @@ int receiver::get_audio_fft_data(float* fftPoints)
 
 receiver::status receiver::set_nb_on(int nbid, bool on)
 {
-    if (rx->has_nb())
+    if (rx && rx->has_nb())
         rx->set_nb_on(nbid, on);
 
     return STATUS_OK; // FIXME
@@ -777,7 +811,7 @@ receiver::status receiver::set_nb_on(int nbid, bool on)
 
 receiver::status receiver::set_nb_threshold(int nbid, float threshold)
 {
-    if (rx->has_nb())
+    if (rx && rx->has_nb())
         rx->set_nb_threshold(nbid, threshold);
 
     return STATUS_OK; // FIXME
@@ -789,7 +823,7 @@ receiver::status receiver::set_nb_threshold(int nbid, float threshold)
  */
 receiver::status receiver::set_sql_level(double level_db)
 {
-    if (rx->has_sql())
+    if (rx && rx->has_sql())
         rx->set_sql_level(level_db);
 
     return STATUS_OK; // FIXME
@@ -798,7 +832,7 @@ receiver::status receiver::set_sql_level(double level_db)
 /** Set squelch alpha */
 receiver::status receiver::set_sql_alpha(double alpha)
 {
-    if (rx->has_sql())
+    if (rx && rx->has_sql())
         rx->set_sql_alpha(alpha);
 
     return STATUS_OK; // FIXME
@@ -811,7 +845,7 @@ receiver::status receiver::set_sql_alpha(double alpha)
  */
 receiver::status receiver::set_agc_on(bool agc_on)
 {
-    if (rx->has_agc())
+    if (rx && rx->has_agc())
         rx->set_agc_on(agc_on);
 
     return STATUS_OK; // FIXME
@@ -820,7 +854,7 @@ receiver::status receiver::set_agc_on(bool agc_on)
 /** Enable/disable AGC hang. */
 receiver::status receiver::set_agc_hang(bool use_hang)
 {
-    if (rx->has_agc())
+    if (rx && rx->has_agc())
         rx->set_agc_hang(use_hang);
 
     return STATUS_OK; // FIXME
@@ -829,7 +863,7 @@ receiver::status receiver::set_agc_hang(bool use_hang)
 /** Set AGC threshold. */
 receiver::status receiver::set_agc_threshold(int threshold)
 {
-    if (rx->has_agc())
+    if (rx && rx->has_agc())
         rx->set_agc_threshold(threshold);
 
     return STATUS_OK; // FIXME
@@ -838,7 +872,7 @@ receiver::status receiver::set_agc_threshold(int threshold)
 /** Set AGC slope. */
 receiver::status receiver::set_agc_slope(int slope)
 {
-    if (rx->has_agc())
+    if (rx && rx->has_agc())
         rx->set_agc_slope(slope);
 
     return STATUS_OK; // FIXME
@@ -847,7 +881,7 @@ receiver::status receiver::set_agc_slope(int slope)
 /** Set AGC decay time. */
 receiver::status receiver::set_agc_decay(int decay_ms)
 {
-    if (rx->has_agc())
+    if (rx && rx->has_agc())
         rx->set_agc_decay(decay_ms);
 
     return STATUS_OK; // FIXME
@@ -856,7 +890,7 @@ receiver::status receiver::set_agc_decay(int decay_ms)
 /** Set fixed gain used when AGC is OFF. */
 receiver::status receiver::set_agc_manual_gain(int gain)
 {
-    if (rx->has_agc())
+    if (rx && rx->has_agc())
         rx->set_agc_manual_gain(gain);
 
     return STATUS_OK; // FIXME
@@ -869,70 +903,174 @@ receiver::status receiver::set_demod(rx_demod demod, bool force)
     if (!force && (demod == d_demod))
         return ret;
 
-    // tb->lock() seems to hang occasionally
-    if (d_running)
-    {
-        tb->stop();
-        tb->wait();
-    }
-
-    tb->disconnect_all();
+    /* Determine the receiver chain required for this mode. */
+    rx_chain target_chain;
 
     switch (demod)
     {
     case RX_DEMOD_OFF:
-        connect_all(RX_CHAIN_NONE);
+        target_chain = RX_CHAIN_NONE;
         break;
 
     case RX_DEMOD_NONE:
-        connect_all(RX_CHAIN_NBRX);
-        rx->set_demod(nbrx::NBRX_DEMOD_NONE);
-        break;
-
     case RX_DEMOD_AM:
-        connect_all(RX_CHAIN_NBRX);
-        rx->set_demod(nbrx::NBRX_DEMOD_AM);
-        break;
-
     case RX_DEMOD_AMSYNC:
-        connect_all(RX_CHAIN_NBRX);
-        rx->set_demod(nbrx::NBRX_DEMOD_AMSYNC);
-        break;
-
     case RX_DEMOD_NFM:
-        connect_all(RX_CHAIN_NBRX);
-        rx->set_demod(nbrx::NBRX_DEMOD_FM);
+    case RX_DEMOD_SSB:
+        target_chain = RX_CHAIN_NBRX;
         break;
 
     case RX_DEMOD_WFM_M:
-        connect_all(RX_CHAIN_WFMRX);
-        rx->set_demod(wfmrx::WFMRX_DEMOD_MONO);
-        break;
-
     case RX_DEMOD_WFM_S:
-        connect_all(RX_CHAIN_WFMRX);
-        rx->set_demod(wfmrx::WFMRX_DEMOD_STEREO);
-        break;
-
     case RX_DEMOD_WFM_S_OIRT:
-        connect_all(RX_CHAIN_WFMRX);
-        rx->set_demod(wfmrx::WFMRX_DEMOD_STEREO_UKW);
-        break;
-
-    case RX_DEMOD_SSB:
-        connect_all(RX_CHAIN_NBRX);
-        rx->set_demod(nbrx::NBRX_DEMOD_SSB);
+        target_chain = RX_CHAIN_WFMRX;
         break;
 
     default:
-        ret = STATUS_ERROR;
-        break;
+        return STATUS_ERROR;
+    }
+
+    if (!d_running)
+    {
+        tb->disconnect_all();
+        connect_all(target_chain);
+    }
+    else
+    {
+        /*
+         * The RF source is never destroyed/restarted. Intra-chain changes
+         * (e.g. AM <-> NFM) reuse the existing rx block; inter-chain changes
+         * detach the old rx block and attach a new one. Either way the
+         * graph reconfiguration happens exactly once, under a scoped top
+         * block lock (this pauses the scheduler only briefly, which is the
+         * only reconfiguration path GNU Radio supports).
+         */
+        tb->lock();
+
+        /* Detach the old rx block (if any) from the running graph.
+           During audio playback the demod output is routed to null sinks,
+           not to the audio path - disconnecting the wrong edges would fail. */
+        bool playback_active = (wav_src != nullptr);
+
+        if (d_chain != RX_CHAIN_NONE && rx && target_chain != d_chain)
+        {
+            tb->disconnect(ddc, 0, rx, 0);
+            if (playback_active)
+            {
+                tb->disconnect(rx, 0, audio_null_sink0, 0);
+                tb->disconnect(rx, 1, audio_null_sink1, 0);
+            }
+            else
+            {
+                tb->disconnect(rx, 0, audio_fft, 0);
+                tb->disconnect(rx, 0, audio_udp_sink, 0);
+                tb->disconnect(rx, 1, audio_udp_sink, 1);
+                tb->disconnect(rx, 0, audio_gain0, 0);
+                tb->disconnect(rx, 1, audio_gain1, 0);
+            }
+            tb->disconnect(rx, 0, audio_rec, 0);
+            tb->disconnect(rx, 1, audio_rec, 1);
+            if (d_sniffer_active && sniffer_rr)
+            {
+                tb->disconnect(rx, 0, sniffer_rr, 0);
+                tb->disconnect(sniffer_rr, 0, sniffer, 0);
+            }
+        }
+
+        if (target_chain != d_chain)
+        {
+            rx.reset();
+
+            /* Preserve the sniffer across the rebuild (AFSK decoder keeps
+               decoding through the mode change). The edges are re-attached
+               below. */
+            const bool sniffer_active = d_sniffer_active && sniffer_rr;
+
+            /* Build the new rx block for the requested chain */
+            if (target_chain == RX_CHAIN_NBRX)
+            {
+                rx = make_nbrx(d_quad_rate, d_audio_rate);
+            }
+            else if (target_chain == RX_CHAIN_WFMRX)
+            {
+                rx = make_wfmrx(d_quad_rate, d_audio_rate);
+            }
+
+            /* Attach it back to the graph */
+            if (target_chain != RX_CHAIN_NONE && rx)
+            {
+                tb->connect(ddc, 0, rx, 0);
+                tb->connect(rx, 0, audio_rec, 0);
+                tb->connect(rx, 1, audio_rec, 1);
+                if (playback_active)
+                {
+                    tb->connect(rx, 0, audio_null_sink0, 0);
+                    tb->connect(rx, 1, audio_null_sink1, 0);
+                }
+                else
+                {
+                    tb->connect(rx, 0, audio_fft, 0);
+                    tb->connect(rx, 0, audio_udp_sink, 0);
+                    tb->connect(rx, 1, audio_udp_sink, 1);
+                    tb->connect(rx, 0, audio_gain0, 0);
+                    tb->connect(rx, 1, audio_gain1, 0);
+                }
+
+                if (sniffer_active)
+                {
+                    tb->connect(rx, 0, sniffer_rr, 0);
+                    tb->connect(sniffer_rr, 0, sniffer, 0);
+                }
+            }
+            else if (sniffer_active)
+            {
+                /* No rx block: the sniffer has nothing to sample from.
+                   Tear it down so the decoder gets clean feedback. */
+                d_sniffer_active = false;
+                sniffer_rr = nullptr;
+            }
+
+            d_chain = target_chain;
+        }
+
+        /* Apply the demodulator selection in place */
+        if (rx)
+        {
+            switch (demod)
+            {
+            case RX_DEMOD_NONE:
+                rx->set_demod(nbrx::NBRX_DEMOD_NONE);
+                break;
+            case RX_DEMOD_AM:
+                rx->set_demod(nbrx::NBRX_DEMOD_AM);
+                break;
+            case RX_DEMOD_AMSYNC:
+                rx->set_demod(nbrx::NBRX_DEMOD_AMSYNC);
+                break;
+            case RX_DEMOD_NFM:
+                rx->set_demod(nbrx::NBRX_DEMOD_FM);
+                break;
+            case RX_DEMOD_SSB:
+                rx->set_demod(nbrx::NBRX_DEMOD_SSB);
+                break;
+            case RX_DEMOD_WFM_M:
+                rx->set_demod(wfmrx::WFMRX_DEMOD_MONO);
+                break;
+            case RX_DEMOD_WFM_S:
+                rx->set_demod(wfmrx::WFMRX_DEMOD_STEREO);
+                break;
+            case RX_DEMOD_WFM_S_OIRT:
+                rx->set_demod(wfmrx::WFMRX_DEMOD_STEREO_UKW);
+                break;
+            default:
+                break;
+            }
+        }
+
+        tb->unlock();
     }
 
     d_demod = demod;
-
-    if (d_running)
-        tb->start();
 
     return ret;
 }
@@ -943,7 +1081,7 @@ receiver::status receiver::set_demod(rx_demod demod, bool force)
  */
 receiver::status receiver::set_fm_maxdev(float maxdev_hz)
 {
-    if (rx->has_fm())
+    if (rx && rx->has_fm())
         rx->set_fm_maxdev(maxdev_hz);
 
     return STATUS_OK;
@@ -951,7 +1089,7 @@ receiver::status receiver::set_fm_maxdev(float maxdev_hz)
 
 receiver::status receiver::set_fm_deemph(double tau)
 {
-    if (rx->has_fm())
+    if (rx && rx->has_fm())
         rx->set_fm_deemph(tau);
 
     return STATUS_OK;
@@ -959,7 +1097,7 @@ receiver::status receiver::set_fm_deemph(double tau)
 
 receiver::status receiver::set_am_dcr(bool enabled)
 {
-    if (rx->has_am())
+    if (rx && rx->has_am())
         rx->set_am_dcr(enabled);
 
     return STATUS_OK;
@@ -967,7 +1105,7 @@ receiver::status receiver::set_am_dcr(bool enabled)
 
 receiver::status receiver::set_amsync_dcr(bool enabled)
 {
-    if (rx->has_amsync())
+    if (rx && rx->has_amsync())
         rx->set_amsync_dcr(enabled);
 
     return STATUS_OK;
@@ -975,7 +1113,7 @@ receiver::status receiver::set_amsync_dcr(bool enabled)
 
 receiver::status receiver::set_amsync_pll_bw(float pll_bw)
 {
-    if (rx->has_amsync())
+    if (rx && rx->has_amsync())
         rx->set_amsync_pll_bw(pll_bw);
 
     return STATUS_OK;
@@ -999,10 +1137,10 @@ receiver::status receiver::set_af_gain(float gain_db)
  * @brief Start WAV file recorder.
  * @param filename The filename where to record.
  *
- * A new recorder object is created every time we start recording and deleted every time
- * we stop recording. The idea of creating one object and starting/stopping using different
- * file names does not work with WAV files (the initial /tmp/gqrx.wav will not be stopped
- * because the wav file can not be empty). See https://github.com/gqrx-sdr/gqrx/issues/36
+ * The permanent audio_rec sync block is kept in the graph; recording is
+ * started/stopped in place, so no block is created or destroyed for each
+ * recording session (this avoids the previous stop/restart pattern for every
+ * recording toggle).
  */
 receiver::status receiver::start_audio_recording(const std::string filename)
 {
@@ -1021,32 +1159,13 @@ receiver::status receiver::start_audio_recording(const std::string filename)
         return STATUS_ERROR;
     }
 
-    wav_gain0 = gr::blocks::multiply_const_ff::make(WAV_FILE_GAIN);
-    wav_gain1 = gr::blocks::multiply_const_ff::make(WAV_FILE_GAIN);
-
     // if this fails, we don't want to go and crash now, do we
-    try {
-#if GNURADIO_VERSION < 0x030900
-        wav_sink = gr::blocks::wavfile_sink::make(filename.c_str(), 2,
-                                                  (unsigned int) d_audio_rate,
-                                                  16);
-#else
-        wav_sink = gr::blocks::wavfile_sink::make(filename.c_str(), 2,
-                                                  (unsigned int) d_audio_rate,
-                                                  gr::blocks::FORMAT_WAV, gr::blocks::FORMAT_PCM_16);
-#endif
-    }
-    catch (std::runtime_error &e) {
-        std::cout << "Error opening " << filename << ": " << e.what() << std::endl;
+    if (!audio_rec->start_recording(filename, WAV_FILE_GAIN))
+    {
+        std::cout << "Error opening " << filename << std::endl;
         return STATUS_ERROR;
     }
 
-    tb->lock();
-    tb->connect(rx, 0, wav_gain0, 0);
-    tb->connect(rx, 1, wav_gain1, 0);
-    tb->connect(wav_gain0, 0, wav_sink, 0);
-    tb->connect(wav_gain1, 0, wav_sink, 1);
-    tb->unlock();
     d_recording_wav = true;
 
     std::cout << "Recording audio to " << filename << std::endl;
@@ -1063,31 +1182,9 @@ receiver::status receiver::stop_audio_recording()
 
         return STATUS_ERROR;
     }
-    if (!d_running)
-    {
-        /* receiver is not running */
-        std::cout << "Can not stop audio recorder (receiver not running)" << std::endl;
 
-        return STATUS_ERROR;
-    }
-
-    // not strictly necessary to lock but I think it is safer
-    tb->lock();
-    wav_sink->close();
-    tb->disconnect(rx, 0, wav_gain0, 0);
-    tb->disconnect(rx, 1, wav_gain1, 0);
-    tb->disconnect(wav_gain0, 0, wav_sink, 0);
-    tb->disconnect(wav_gain1, 0, wav_sink, 1);
-
-    // Temporary workaround for https://github.com/gnuradio/gnuradio/issues/5436
-    tb->disconnect(ddc, 0, rx, 0);
-    tb->connect(ddc, 0, rx, 0);
-    // End temporary workaround
-
-    tb->unlock();
-    wav_gain0.reset();
-    wav_gain1.reset();
-    wav_sink.reset();
+    // In-place toggle; the graph and RF source are not interrupted by recording
+    audio_rec->stop_recording();
     d_recording_wav = false;
 
     std::cout << "Audio recorder stopped" << std::endl;
@@ -1103,6 +1200,12 @@ receiver::status receiver::start_audio_playback(const std::string filename)
         /* receiver is not running */
         std::cout << "Can not start audio playback (receiver not running)" << std::endl;
 
+        return STATUS_ERROR;
+    }
+
+    if (wav_src)
+    {
+        /* already playing */
         return STATUS_ERROR;
     }
 
@@ -1134,21 +1237,25 @@ receiver::status receiver::start_audio_playback(const std::string filename)
         return STATUS_ERROR;
     }
 
-    stop();
-    /* route demodulator output to null sink */
-    tb->disconnect(rx, 0, audio_gain0, 0);
-    tb->disconnect(rx, 1, audio_gain1, 0);
-    tb->disconnect(rx, 0, audio_fft, 0);
-    tb->disconnect(rx, 0, audio_udp_sink, 0);
-    tb->disconnect(rx, 1, audio_udp_sink, 1);
-    tb->connect(rx, 0, audio_null_sink0, 0); /** FIXME: other channel? */
-    tb->connect(rx, 1, audio_null_sink1, 0); /** FIXME: other channel? */
+    /* Route the demodulator output to null sinks and play the file instead.
+       No graph stop/start for playback; the RF source is untouched. */
+    tb->lock();
+    if (rx)
+    {
+        tb->disconnect(rx, 0, audio_gain0, 0);
+        tb->disconnect(rx, 1, audio_gain1, 0);
+        tb->disconnect(rx, 0, audio_fft, 0);
+        tb->disconnect(rx, 0, audio_udp_sink, 0);
+        tb->disconnect(rx, 1, audio_udp_sink, 1);
+        tb->connect(rx, 0, audio_null_sink0, 0); /** FIXME: other channel? */
+        tb->connect(rx, 1, audio_null_sink1, 0); /** FIXME: other channel? */
+    }
     tb->connect(wav_src, 0, audio_gain0, 0);
     tb->connect(wav_src, 1, audio_gain1, 0);
     tb->connect(wav_src, 0, audio_fft, 0);
     tb->connect(wav_src, 0, audio_udp_sink, 0);
     tb->connect(wav_src, 1, audio_udp_sink, 1);
-    start();
+    tb->unlock();
 
     std::cout << "Playing audio from " << filename << std::endl;
 
@@ -1158,21 +1265,30 @@ receiver::status receiver::start_audio_playback(const std::string filename)
 /** Stop audio playback. */
 receiver::status receiver::stop_audio_playback()
 {
+    if (!wav_src)
+    {
+        /* not playing */
+        return STATUS_ERROR;
+    }
+
     /* disconnect wav source and reconnect receiver */
-    stop();
+    tb->lock();
     tb->disconnect(wav_src, 0, audio_gain0, 0);
     tb->disconnect(wav_src, 1, audio_gain1, 0);
     tb->disconnect(wav_src, 0, audio_fft, 0);
     tb->disconnect(wav_src, 0, audio_udp_sink, 0);
     tb->disconnect(wav_src, 1, audio_udp_sink, 1);
-    tb->disconnect(rx, 0, audio_null_sink0, 0);
-    tb->disconnect(rx, 1, audio_null_sink1, 0);
-    tb->connect(rx, 0, audio_gain0, 0);
-    tb->connect(rx, 1, audio_gain1, 0);
-    tb->connect(rx, 0, audio_fft, 0);  /** FIXME: other channel? */
-    tb->connect(rx, 0, audio_udp_sink, 0);
-    tb->connect(rx, 1, audio_udp_sink, 1);
-    start();
+    if (rx)
+    {
+        tb->disconnect(rx, 0, audio_null_sink0, 0);
+        tb->disconnect(rx, 1, audio_null_sink1, 0);
+        tb->connect(rx, 0, audio_gain0, 0);
+        tb->connect(rx, 1, audio_gain1, 0);
+        tb->connect(rx, 0, audio_fft, 0);  /** FIXME: other channel? */
+        tb->connect(rx, 0, audio_udp_sink, 0);
+        tb->connect(rx, 1, audio_udp_sink, 1);
+    }
+    tb->unlock();
 
     /* delete wav_src since we can not change file name */
     wav_src.reset();
@@ -1287,6 +1403,12 @@ receiver::status receiver::start_sniffer(unsigned int samprate, int buffsize)
         return STATUS_ERROR;
     }
 
+    if (!rx)
+    {
+        /* no receiver active (demodulator switched off) */
+        return STATUS_ERROR;
+    }
+
     sniffer->set_buffer_size(buffsize);
     sniffer_rr = make_resampler_ff((float)samprate/(float)d_audio_rate);
     tb->lock();
@@ -1309,14 +1431,10 @@ receiver::status receiver::stop_sniffer()
     }
 
     tb->lock();
-    tb->disconnect(rx, 0, sniffer_rr, 0);
-
-    // Temporary workaround for https://github.com/gnuradio/gnuradio/issues/5436
-    tb->disconnect(ddc, 0, rx, 0);
-    tb->connect(ddc, 0, rx, 0);
-    // End temporary workaround
-
-    tb->disconnect(sniffer_rr, 0, sniffer, 0);
+    if (rx && sniffer_rr)
+        tb->disconnect(rx, 0, sniffer_rr, 0);
+    if (sniffer_rr)
+        tb->disconnect(sniffer_rr, 0, sniffer, 0);
     tb->unlock();
     d_sniffer_active = false;
 
@@ -1369,7 +1487,7 @@ void receiver::connect_all(rx_chain type)
     switch (type)
     {
     case RX_CHAIN_NBRX:
-        if (rx->name() != "NBRX")
+        if (!rx || rx->name() != "NBRX")
         {
             rx.reset();
             rx = make_nbrx(d_quad_rate, d_audio_rate);
@@ -1377,7 +1495,7 @@ void receiver::connect_all(rx_chain type)
         break;
 
     case RX_CHAIN_WFMRX:
-        if (rx->name() != "WFMRX")
+        if (!rx || rx->name() != "WFMRX")
         {
             rx.reset();
             rx = make_wfmrx(d_quad_rate, d_audio_rate);
@@ -1385,6 +1503,7 @@ void receiver::connect_all(rx_chain type)
         break;
 
     default:
+        rx.reset();
         break;
     }
 
@@ -1400,18 +1519,14 @@ void receiver::connect_all(rx_chain type)
         tb->connect(rx, 1, audio_gain1, 0);
         tb->connect(audio_gain0, 0, audio_snk, 0);
         tb->connect(audio_gain1, 0, audio_snk, 1);
+        // Permanent audio recording path (toggle recording in place)
+        tb->connect(rx, 0, audio_rec, 0);
+        tb->connect(rx, 1, audio_rec, 1);
     }
 
-    // Recorders and sniffers
-    if (d_recording_wav)
-    {
-        tb->connect(rx, 0, wav_gain0, 0);
-        tb->connect(rx, 1, wav_gain1, 0);
-        tb->connect(wav_gain0, 0, wav_sink, 0);
-        tb->connect(wav_gain1, 0, wav_sink, 1);
-    }
+    d_chain = type;
 
-    if (d_sniffer_active)
+    if (d_sniffer_active && rx)
     {
         tb->connect(rx, 0, sniffer_rr, 0);
         tb->connect(sniffer_rr, 0, sniffer, 0);
@@ -1420,45 +1535,38 @@ void receiver::connect_all(rx_chain type)
 
 void receiver::get_rds_data(std::string &outbuff, int &num)
 {
-    rx->get_rds_data(outbuff, num);
+    if (rx)
+        rx->get_rds_data(outbuff, num);
+    else
+    {
+        outbuff.clear();
+        num = -1;
+    }
 }
 
 void receiver::start_rds_decoder(void)
 {
-    if (d_running)
-    {
-        stop();
+    /* Toggle RDS in place; the internal rewiring is done under the
+       rx block's own lock, so the RF source keeps streaming. */
+    if (rx)
         rx->start_rds_decoder();
-        start();
-    }
-    else
-    {
-        rx->start_rds_decoder();
-    }
 }
 
 void receiver::stop_rds_decoder(void)
 {
-    if (d_running)
-    {
-        stop();
+    if (rx)
         rx->stop_rds_decoder();
-        start();
-    }
-    else
-    {
-        rx->stop_rds_decoder();
-    }
 }
 
 bool receiver::is_rds_decoder_active(void) const
 {
-    return rx->is_rds_decoder_active();
+    return rx ? rx->is_rds_decoder_active() : false;
 }
 
 void receiver::reset_rds_parser(void)
 {
-    rx->reset_rds_parser();
+    if (rx)
+        rx->reset_rds_parser();
 }
 
 std::string receiver::escape_filename(std::string filename)
