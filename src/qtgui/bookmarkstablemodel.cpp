@@ -125,7 +125,11 @@ bool BookmarksTableModel::setData(const QModelIndex &index, const QVariant &valu
             break;
         case COL_NAME:
             {
-                info.name = value.toString();
+                QString name = value.toString();
+                if (name.contains(";"))
+                    return false;
+
+                info.name = name;
                 emit dataChanged(index, index);
                 return true;
             }

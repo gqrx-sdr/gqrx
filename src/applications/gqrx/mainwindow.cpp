@@ -2486,7 +2486,17 @@ void MainWindow::on_actionAddBookmark_triggered()
 
         auto* buttonBox = new QDialogButtonBox(QDialogButtonBox::Ok
                                               | QDialogButtonBox::Cancel);
-        connect(buttonBox, SIGNAL(accepted()), &dialog, SLOT(accept()));
+        connect(buttonBox, &QDialogButtonBox::accepted, &dialog,
+                [&dialog, textfield]()
+        {
+            if (textfield->text().contains(";"))
+            {
+                QMessageBox::warning(&dialog, tr("Invalid bookmark name"),
+                                     tr("Bookmark names cannot contain semicolons."));
+                return;
+            }
+            dialog.accept();
+        });
         connect(buttonBox, SIGNAL(rejected()), &dialog, SLOT(reject()));
         connect(buttonCreateTag, SIGNAL(clicked()), taglist, SLOT(AddNewTag()));
 
