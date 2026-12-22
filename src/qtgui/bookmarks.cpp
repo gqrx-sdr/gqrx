@@ -58,6 +58,9 @@ void Bookmarks::setConfigDir(const QString& cfg_dir)
 
 void Bookmarks::add(BookmarkInfo &info)
 {
+    if (info.name.contains(";"))
+        return;
+
     m_BookmarkList.append(info);
     std::stable_sort(m_BookmarkList.begin(),m_BookmarkList.end());
     save();
