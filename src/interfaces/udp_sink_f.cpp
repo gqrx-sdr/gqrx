@@ -20,18 +20,11 @@
  * the Free Software Foundation, Inc., 51 Franklin Street,
  * Boston, MA 02110-1301, USA.
  */
-#if GNURADIO_VERSION < 0x031000
-#include <gnuradio/blocks/udp_sink.h>
-#else
-#include <gnuradio/network/udp_header_types.h>
-#include <gnuradio/network/udp_sink.h>
-#endif
-
-#include <gnuradio/hier_block2.h>
-#include <gnuradio/blocks/float_to_short.h>
 #include <gnuradio/io_signature.h>
 
+#include <cstddef>
 #include <iostream>
+#include <string>
 
 #include "udp_sink_f.h"
 
@@ -55,30 +48,32 @@ static const int MAX_OUT = 0; /*!< Maximum number of output streams. */
 // notably on MacOS, use a 1024 byte buffer so we need to make sure we
 // don't send packets that are larger than that, otherwise data will be
 // lost.
-static const int PAYLOAD_SIZE = 1024;
+static const std::size_t PAYLOAD_SIZE = 1024;
+static const std::size_t PAYLOAD_SAMPLES = PAYLOAD_SIZE / sizeof(int16_t);
+
+static inline int16_t float_to_s16(float sample)
+{
+    float scaled = sample * 32767.0f;
+    if (scaled > 32767.0f)
+        return 32767;
+    if (scaled < -32768.0f)
+        return -32768;
+    return static_cast<int16_t>(scaled);
+}
 
 udp_sink_f::udp_sink_f()
-    : gr::hier_block2("udp_sink_f",
-                      gr::io_signature::make(MIN_IN, MAX_IN, sizeof(float)),
-                      gr::io_signature::make(MIN_OUT, MAX_OUT, sizeof(float)))
+    : gr::sync_block("udp_sink_f",
+                     gr::io_signature::make(MIN_IN, MAX_IN, sizeof(float)),
+                     gr::io_signature::make(MIN_OUT, MAX_OUT, sizeof(float))),
+      d_streaming(false),
+      d_stereo(false)
 {
-
-    d_f2s = gr::blocks::float_to_short::make(1, 32767);
-#if GNURADIO_VERSION < 0x031000
-    d_sink = gr::blocks::udp_sink::make(sizeof(short), "localhost", 7355, PAYLOAD_SIZE);
-    d_sink->disconnect();
-#endif
-
-    d_inter = gr::blocks::interleave::make(sizeof(float));
-    d_null0 = gr::blocks::null_sink::make(sizeof(float));
-    d_null1 = gr::blocks::null_sink::make(sizeof(float));
-
-    connect(self(), 0, d_null0, 0);
-    connect(self(), 1, d_null1, 0);
+    d_buf.reserve(PAYLOAD_SAMPLES);
 }
 
 udp_sink_f::~udp_sink_f()
 {
+    stop_streaming();
 }
 
 /*! \brief Start streaming through the UDP sink
@@ -88,51 +83,101 @@ udp_sink_f::~udp_sink_f()
  */
 void udp_sink_f::start_streaming(const std::string host, int port, bool stereo)
 {
-    lock();
-    disconnect_all();
+    std::lock_guard<std::mutex> lock(d_mutex);
 
-    std::cout << "Starting UDP streaming, Host: " << host;
-    std::cout << ", Port: " << std::to_string(port) << ", ";
-    std::cout << (stereo ? "Stereo" : "Mono") << std::endl;
-
-#if GNURADIO_VERSION >= 0x031000
-    d_sink = gr::network::udp_sink::make(sizeof(short), 1, host, port, HEADERTYPE_NONE, PAYLOAD_SIZE, true);
-#endif
-
-    if (stereo)
+    d_streaming = false;
+    if (d_socket)
     {
-        connect(self(), 0, d_inter, 0);
-        connect(self(), 1, d_inter, 1);
-        connect(d_inter, 0, d_f2s, 0);
-        connect(d_f2s, 0, d_sink, 0);
+        boost::system::error_code ec;
+        d_socket->close(ec);
+        d_socket.reset();
     }
-    else
-    {
-        connect(self(), 0, d_f2s, 0);
-        connect(d_f2s, 0, d_sink, 0);
-        connect(self(), 1, d_null0, 0);
-    }
-    unlock();
+    d_buf.clear();
 
-#if GNURADIO_VERSION < 0x031000
-    d_sink->connect(host, port);
+    try
+    {
+        boost::asio::ip::udp::resolver resolver(d_io_context);
+#if BOOST_VERSION >= 106600
+        auto results = resolver.resolve(host, std::to_string(port));
+        d_endpoint = *results.begin();
+#else
+        boost::asio::ip::udp::resolver::query query(host, std::to_string(port));
+        d_endpoint = *resolver.resolve(query);
 #endif
+        d_socket.reset(new boost::asio::ip::udp::socket(d_io_context));
+        d_socket->open(d_endpoint.protocol());
+        d_stereo = stereo;
+        d_streaming = true;
+
+        std::cout << "Starting UDP streaming, Host: " << host;
+        std::cout << ", Port: " << std::to_string(port) << ", ";
+        std::cout << (stereo ? "Stereo" : "Mono") << std::endl;
+    }
+    catch (const std::exception &e)
+    {
+        std::cerr << "Error starting UDP streaming to " << host << ":" << port
+                  << ": " << e.what() << std::endl;
+        d_socket.reset();
+        d_streaming = false;
+    }
 }
 
 
 void udp_sink_f::stop_streaming(void)
 {
-    lock();
-    disconnect_all();
-    connect(self(), 0, d_null0, 0);
-    connect(self(), 1, d_null1, 0);
-    unlock();
+    std::lock_guard<std::mutex> lock(d_mutex);
+
+    if (!d_streaming && !d_socket)
+        return;
+
+    d_streaming = false;
+    d_buf.clear();
+
+    if (d_socket)
+    {
+        boost::system::error_code ec;
+        d_socket->close(ec);
+        d_socket.reset();
+    }
 
     std::cout << "Disconnected UDP streaming" << std::endl;
+}
 
-#if GNURADIO_VERSION < 0x031000
-    d_sink->disconnect();
-#else
-    d_sink = nullptr;
-#endif
+int udp_sink_f::work(int noutput_items,
+                     gr_vector_const_void_star &input_items,
+                     gr_vector_void_star &output_items)
+{
+    (void)output_items;
+
+    std::lock_guard<std::mutex> lock(d_mutex);
+    if (!d_streaming || !d_socket)
+        return noutput_items;
+
+    const float *in0 = static_cast<const float *>(input_items[0]);
+    const float *in1 = static_cast<const float *>(input_items[1]);
+    boost::system::error_code ec;
+
+    for (int i = 0; i < noutput_items; ++i)
+    {
+        d_buf.push_back(float_to_s16(in0[i]));
+        if (d_buf.size() == PAYLOAD_SAMPLES)
+        {
+            d_socket->send_to(boost::asio::buffer(d_buf.data(), d_buf.size() * sizeof(int16_t)),
+                              d_endpoint, 0, ec);
+            d_buf.clear();
+        }
+
+        if (d_stereo)
+        {
+            d_buf.push_back(float_to_s16(in1[i]));
+            if (d_buf.size() == PAYLOAD_SAMPLES)
+            {
+                d_socket->send_to(boost::asio::buffer(d_buf.data(), d_buf.size() * sizeof(int16_t)),
+                                  d_endpoint, 0, ec);
+                d_buf.clear();
+            }
+        }
+    }
+
+    return noutput_items;
 }
